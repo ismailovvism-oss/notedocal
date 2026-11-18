@@ -30,7 +30,7 @@ import { MenuHost, useMenu, type MenuItem } from './Menu';
 import { FileView, fileIcon } from './FileView';
 import { useVault, type Vault } from './useVault';
 import { usePhoneSync } from './usePhoneSync';
-import { phoneMode, type PhoneMode, type VaultSync } from '../lib/kb/phone';
+import { inboxOf, pathKey, phoneMode, vaultDirFor, type PhoneMode, type VaultSync } from '../lib/kb/phone';
 import { dirName, inVault, pathOfId } from '../lib/kb/vault';
 import { extPath, isExt, useExternal } from './useExternal';
 import { parseRemarks } from '../lib/kb/remarks';
@@ -54,6 +54,8 @@ interface Tab {
 const PAGE = 200;
 /** Облачные заметки (notedocal) при открытом хранилище — отдельной папкой дерева. */
 const CLOUD = 'c:облако';
+/** Зеркало: сюда ложится записанное на телефоне без папки. */
+const INBOX = 'Входящие';
 /** Папка дерева «📄 Открытые файлы» — .md вне хранилища (./useExternal.ts). */
 const EXTDIR = 'x:';
 // ключ вкладки — неповторимый и после перезапуска: вкладки сохраняются (dk.tabs), а счётчик с нуля
@@ -99,9 +101,18 @@ function Desktop() {
     () => visible(notes).filter((n) => !n.vaultSync && !(vault.info && n.type === 'folder' && n.title === `🗄 ${vault.info.name}`)),
     [notes, vault.info],
   );
-  const phone = usePhoneSync(vault, notes, setNotes, relations, relActions.add, status === 'есть');
+  const phone = usePhoneSync(vault, notes, setNotes, relations, relActions.add, relActions.remove, status === 'есть');
   /** Режим «📱» заметки хранилища: свой или папки. */
   const phoneOf = useCallback((n: Note) => (n.vault && !n.vault.mime ? phoneMode(n, phone.folders) : null), [phone.folders]);
+  /** Значок в дереве. Зеркало: на телефоне всё, отмечать нечего — видно только исключения («💻»). */
+  const phoneBadge = useCallback(
+    (n: Note) => {
+      if (!n.vault || n.vault.mime || n.type === 'folder') return null;
+      const m = phoneMode(n, phone.folders);
+      return phone.mirror ? (m ? null : ('off' as const)) : m;
+    },
+    [phone.folders, phone.mirror],
+  );
   const live = useMemo(() => {
     const extPart = ext.notes.length
       ? [{ id: EXTDIR, title: '📄 Открытые файлы', body: '', type: 'folder' as const, date: null, createdAt: 0, updatedAt: 0 }, ...ext.notes]
@@ -170,6 +181,12 @@ function Desktop() {
       return [index.byId.get(fid)?.title ?? '', ...(folders.get(fid) ?? [])].some((t) => hidden.has(t.trim().toLowerCase()));
     },
     [index, folders, hiddenFolders],
+  );
+  /** Для дерева. Зеркало: рабочее лежит файлами, «☁ notedocal» и его папки показываются, только
+   *  пока в них есть неразложенная рабочая заметка (или включено «показать служебное»). */
+  const treeService = useCallback(
+    (fid: string) => (phone.mirror && !inVault(fid) && fid !== EXTDIR ? true : isService(fid)),
+    [phone.mirror, isService],
   );
   const [open, setOpen] = useLocalStorage<string[]>('dk.open', []);
 
@@ -467,7 +484,7 @@ function Desktop() {
         if (to === id) return;
         void vault.move(id, to ? dirFor(to) : '').catch(fail);
         if (to) setOpenFolder(to);
-      } else setVaultErr('Из хранилища на телефон — отметкой 📱 в шапке заметки или в меню папки, не перетаскиванием');
+      } else setVaultErr(phone.mirror ? 'Заметка уже и на телефоне: там те же папки, что здесь' : 'Из хранилища на телефон — отметкой 📱 в шапке заметки или в меню папки, не перетаскиванием');
       return;
     }
     // облачную — в хранилище (в папку или под заметку): забрать (и оставить на телефоне)
@@ -645,29 +662,39 @@ function Desktop() {
   const prevNote = useRef<string | undefined>(undefined);
 
   // --- забрать облачные заметки в хранилище ---
-  /** Путь облачной заметки по папкам (от верхней к ближайшей) — так же ляжет в хранилище. */
-  function cloudPath(id: string): string {
+  /** Папки над облачной заметкой (от верхней к ближайшей) — их названия. */
+  function cloudTitles(id: string): string[] {
     const parts: string[] = [];
     const seen = new Set<string>();
     for (let cur = id; ; ) {
       const r = relations.find((x) => !x.deleted && x.type === 'child' && x.to === cur && index.byId.has(x.from));
       if (!r || seen.has(r.from)) break;
       seen.add(r.from);
-      parts.unshift((index.byId.get(r.from)?.title || 'Без названия').replace(/[\\/:*?"<>|]/g, ' ').trim());
+      parts.unshift(index.byId.get(r.from)?.title || 'Без названия');
       cur = r.from;
     }
-    return parts.join('/');
+    return parts;
+  }
+  /** Куда в хранилище ляжет облачная заметка. Зеркало: в папку с тем же названием, что на телефоне
+   *  (уже есть такая — в неё), без папки — во «Входящие». Иначе — путь по папкам облака как есть. */
+  function cloudPath(id: string): string {
+    const titles = cloudTitles(id);
+    if (!phone.mirror) return titles.map((t) => t.replace(/[\\/:*?"<>|]/g, ' ').trim()).join('/');
+    if (!titles.length) return INBOX;
+    const dirs = vault.notes.filter((n) => n.id.startsWith('d:')).map((n) => pathOfId(n.id));
+    const mds = vault.notes.filter((n) => n.id.startsWith('v:')).map((n) => pathOfId(n.id));
+    return vaultDirFor(titles, dirs, mds);
   }
   /** Облачные заметки — файлами в хранилище. Вложения — скачиваются в `_файлы/` и встают
    *  в текст `![[имя]]`. keep: облачная заметка становится «📱» копией (телефон её видит) —
    *  иначе она и её файлы убираются из облака. */
-  async function takeToVault(ids: string[], dirOf: (n: Note) => string, keep: boolean) {
+  async function takeToVault(ids: string[], dirOf: (n: Note) => string, keep: boolean, auto = false) {
     if (!vault.info) return setVaultErr('Сначала выберите хранилище (🗄 вверху слева)');
     const list = ids.map((id) => index.byId.get(id)).filter((n): n is Note => !!n && !inVault(n.id) && n.type !== 'folder');
     let done = 0;
     const failed: string[] = [];
     for (const n of list) {
-      setVaultErr(`Забираю в хранилище: ${++done} из ${list.length} — ${n.title || 'Без названия'}`);
+      if (!auto) setVaultErr(`Забираю в хранилище: ${++done} из ${list.length} — ${n.title || 'Без названия'}`);
       const embeds: string[] = [];
       const atts = (n.attachments ?? []).filter((a) => !a.local && a.path);
       const marked: Attachment[] = [];
@@ -680,11 +707,16 @@ function Desktop() {
           marked.push({ ...a, vaultFile: name });
         } else marked.push(a);
       }
+      // файл, который лежит на этом компьютере (в облаке от него только название), — строкой с путём
+      for (const a of n.attachments ?? []) if (a.local && !a.vaultFile && a.path) embeds.push(`📎 На компьютере: \`${a.path}\``);
       const b = (n.body ?? '').trimEnd();
       const body = embeds.length ? `${b}${b ? '\n\n' : ''}${embeds.join('\n')}\n` : n.body ?? '';
-      const mode: PhoneMode = embeds.length ? 'files' : 'text';
+      const mode: PhoneMode = marked.some((a) => a.vaultFile) ? 'files' : 'text';
+      const dir = dirOf(n);
+      // отметка «на телефон» в заголовке файла — только если папка сама туда не ведёт
+      const inherit = phoneMode({ ...n, toPhone: undefined, vault: { path: `${dir ? dir + '/' : ''}x.md` } }, phone.folders);
       try {
-        const vid = await vault.create(dirOf(n), {
+        const vid = await vault.create(dir, {
           title: n.title || 'Без названия',
           body,
           tags: n.tags,
@@ -694,12 +726,13 @@ function Desktop() {
           versions: n.versions,
           currentVersion: n.currentVersion,
           lang: n.lang,
-          ...(keep ? { toPhone: mode, cloud: n.id } : {}),
+          ...(keep ? { ...(inherit === mode ? {} : { toPhone: mode }), cloud: n.id } : {}),
         });
         if (keep) {
           // облачная — теперь копия: сверка возьмёт новое время файла за точку отсчёта
           const t = Date.now();
-          const sync: VaultSync = { vault: vault.info.path, path: pathOfId(vid), at: -1, cloudAt: t, mode };
+          // зеркало: запомнить, в какой папке телефона она лежит, — от этого считается, кто её переложил
+          const sync: VaultSync = { vault: vault.info.path, path: pathOfId(vid), at: -1, cloudAt: t, mode, ...(phone.mirror ? { dir: pathKey(cloudTitles(n.id)) } : {}) };
           setNotes((l) => l.map((x) => (x.id === n.id ? { ...x, attachments: [...marked, ...(x.attachments ?? []).filter((a) => a.local)], vaultSync: sync, updatedAt: t } : x)));
         } else if (marked.every((a) => a.vaultFile)) {
           for (const a of atts) sendBridge({ op: 'rmfile', path: a.path });
@@ -715,8 +748,40 @@ function Desktop() {
     }
     await vault.refresh().catch(() => {});
     if (failed.length) return setVaultErr(`Не все файлы скачались — в облаке оставлены как были: ${failed.join(', ')}`);
+    if (auto) {
+      // пришло с телефона — сказать, куда легло, и убрать строку самой
+      const text = list.length === 1 ? `📱 С телефона: «${list[0].title || 'Без названия'}» — в папке «${dirOf(list[0]) || 'корень'}»` : `📱 С телефона пришло заметок: ${list.length} — разложены по папкам`;
+      if (!list.length) return;
+      setVaultErr(text);
+      setTimeout(() => setVaultErr((cur) => (cur === text ? '' : cur)), 20_000);
+      return;
+    }
     setVaultErr(list.length ?`Забрано в хранилище: ${list.length}${keep ? ' — на телефоне остаются (📱)' : ' — из облака убраны'}` : '');
   }
+  // --- зеркало: новое с телефона (и от секретаря) само становится файлом в своей папке ---
+  const taking = useRef(false);
+  const tried = useRef(new Set<string>());
+  const [inboxTick, setInboxTick] = useState(0);
+  useEffect(() => {
+    if (!phone.mirror || !phone.ready || taking.current) return;
+    // открытую во вкладке не трогаем: её сейчас читают или правят здесь
+    const opened = new Set(tabs.map((t) => t.hist[t.pos]?.id));
+    const fresh = cloudLive.filter((n) => scope.get(n.id)?.shown && !tried.current.has(n.id) && !opened.has(n.id));
+    const { take, wait } = inboxOf(fresh, Date.now());
+    if (take.length) {
+      taking.current = true;
+      for (const n of take) tried.current.add(n.id);
+      void takeToVault(take.map((n) => n.id), (x) => cloudPath(x.id), true, true).finally(() => {
+        taking.current = false;
+        setInboxTick((x) => x + 1);
+      });
+      return;
+    }
+    if (wait === null) return;
+    const t = setTimeout(() => setInboxTick((x) => x + 1), wait + 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone.mirror, phone.ready, cloudLive, scope, tabs, inboxTick]);
   /** Все заметки облачной папки (с подпапками) — с путями от неё. */
   function cloudFolderNotes(fid: string): string[] {
     const out: string[] = [];
@@ -795,6 +860,21 @@ function Desktop() {
         { label: 'Новая папка', icon: '📁', run: () => createFolder(null) },
         'sep',
         { label: 'Открыть файл .md с диска…', icon: '📂', keys: 'Ctrl+Shift+O', run: openFiles },
+        ...(vault.info
+          ? [
+              'sep' as const,
+              {
+                label: phone.mirror ? 'Все заметки — и на телефоне ✓' : 'Все заметки — и на телефон',
+                icon: '📱',
+                run: () => {
+                  const count = vault.notes.filter((x) => x.id.startsWith('v:')).length;
+                  if (phone.mirror) {
+                    if (confirm('Убрать с телефона заметки этого хранилища?\n\nНа компьютере всё останется. Заметки и папки, отмеченные отдельно, останутся и на телефоне.')) phone.setFolder('', null);
+                  } else if (confirm(`Показывать на телефоне все заметки этого хранилища (${count})?\n\nНа телефоне будут те же папки и заметки. Записанное на телефоне само ляжет сюда файлом.`)) phone.setFolder('', 'text');
+                },
+              },
+            ]
+          : []),
       ]);
     }
     const n = index.byId.get(node.id);
@@ -850,6 +930,22 @@ function Desktop() {
               const dir = n.id.slice(2);
               const cur = phone.folders[dir];
               const set = (m: PhoneMode | 'off' | null) => () => phone.setFolder(dir, m);
+              if (phone.mirror) {
+                const inside = vault.notes.filter((x) => x.id.startsWith('v:') && pathOfId(x.id).startsWith(dir + '/')).length;
+                return [
+                  'sep' as const,
+                  { label: `На телефон вместе с файлами${cur === 'files' ? ' ✓' : ''}`, icon: '📎', run: set(cur === 'files' ? null : 'files') },
+                  {
+                    label: `Только на компьютере${cur === 'off' ? ' ✓' : ''}`,
+                    icon: '💻',
+                    run: () => {
+                      if (cur === 'off') return phone.setFolder(dir, null);
+                      if (!inside || confirm(`Папка «${n.title}» останется только на компьютере: с телефона её заметки (${inside}) пропадут. Здесь всё останется.`)) phone.setFolder(dir, 'off');
+                    },
+                  },
+                  'sep' as const,
+                ];
+              }
               return [
                 'sep' as const,
                 { label: `📱 Папку на телефон — только текст${cur === 'text' ? ' ✓' : ''}`, icon: '📱', run: set('text') },
@@ -1081,13 +1177,13 @@ function Desktop() {
           treeHide={treeHide}
           iconOf={iconOf}
           filesOf={filesOf}
-          phoneOf={phoneOf}
+          phoneOf={phoneBadge}
           phoneBusy={phone.busy}
           vault={vault}
           onOpenFiles={openFiles}
           vaultErr={vaultErr}
           clearVaultErr={() => setVaultErr('')}
-          isService={isService}
+          isService={treeService}
           sel={sel}
           setSel={setSel}
           facets={facets}
@@ -1220,7 +1316,16 @@ function Desktop() {
                 vaultImport={inVault(note.id) ? { files: vault.importFiles, data: vault.importData } : undefined}
                 phone={
                   note.vault && !note.vault.mime
-                    ? { mode: phoneOf(note), own: note.toPhone, set: (v) => store.update(note.id, { toPhone: v ?? undefined }) }
+                    ? {
+                        mode: phoneOf(note),
+                        own: note.toPhone ?? phone.folders[pathOfId(note.id)],
+                        mirror: phone.mirror,
+                        set: (v) => {
+                          // отметка по самому файлу (в .zametki/телефон.json) — снять: дальше решает выбор здесь
+                          if (phone.folders[pathOfId(note.id)]) phone.setFolder(pathOfId(note.id), null);
+                          store.update(note.id, { toPhone: v ?? undefined });
+                        },
+                      }
                     : undefined
                 }
                 picking={!!picking && picking.tab === cur?.key}
@@ -1366,7 +1471,7 @@ function Sidebar({
   phoneOf,
   phoneBusy,
 }: {
-  phoneOf: (n: Note) => PhoneMode | null;
+  phoneOf: (n: Note) => PhoneMode | 'off' | null;
   phoneBusy: string;
   treeVisible: Set<string>;
   /** Не показывать в дереве: папки дочерних (`А/` рядом с `А.md`) — их содержимое под заметкой. */

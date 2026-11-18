@@ -33,8 +33,9 @@ export interface TreeProps {
   /** Раскрытые папки (хранит окно: туда же раскрывает папку, куда создали заметку). */
   open: string[];
   setOpen: React.Dispatch<React.SetStateAction<string[]>>;
-  /** Заметка на телефоне («📱»): режим или null. */
-  phoneOf?: (n: Note) => 'text' | 'files' | null;
+  /** Значок заметки: на телефоне («📱», режим) или — когда на телефоне всё — «только на
+   *  компьютере» (`off`, «💻»); null — без значка. */
+  phoneOf?: (n: Note) => 'text' | 'files' | 'off' | null;
   /** Сколько файлов у заметки (📎 в строке) и порядок пунктов в папке. */
   filesOf?: Map<string, number>;
   sortBy?: 'title' | 'updated' | 'files';
@@ -239,7 +240,15 @@ function Items({ parent, depth, path, ctx }: { parent: string | null; depth: num
               {n.title || 'Без названия'}
             </span>
             {filesOf?.get(n.id) ? <span className="dk-files-badge" title="Файлов в заметке">📎{filesOf.get(n.id)}</span> : null}
-            {phoneOf?.(n) ? <span className="dk-files-badge" title={phoneOf(n) === 'files' ? 'На телефоне — с файлами' : 'На телефоне — только текст'}>📱</span> : null}
+            {phoneOf?.(n) === 'off' ? (
+              <span className="dk-files-badge" title="Только на компьютере — на телефоне её нет">
+                💻
+              </span>
+            ) : phoneOf?.(n) ? (
+              <span className="dk-files-badge" title={phoneOf(n) === 'files' ? 'На телефоне — с файлами' : 'На телефоне — только текст'}>
+                📱
+              </span>
+            ) : null}
             {kids ? <span className="dk-node-count" title="Дочерних">{kids}</span> : null}
           </div>
           {isOpen && <Items parent={n.id} depth={depth + 1} path={[...path, n.id]} ctx={ctx} />}

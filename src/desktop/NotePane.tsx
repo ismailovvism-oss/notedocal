@@ -66,7 +66,8 @@ export function NotePane({
   /** Открыть вкладку правой панели (и показать панель, если спрятана). */
   onRail: (tab: 'tools' | 'remarks' | 'foot') => void;
   /** Заметка хранилища: «📱 на телефон» — действующий режим, своя отметка, поставить. */
-  phone?: { mode: 'text' | 'files' | null; own?: 'text' | 'files' | 'off'; set: (v: 'text' | 'files' | 'off' | null) => void };
+  /** mirror — на телефоне всё хранилище: выбирать остаётся только «с файлами» и «только на компьютере». */
+  phone?: { mode: 'text' | 'files' | null; own?: 'text' | 'files' | 'off'; mirror?: boolean; set: (v: 'text' | 'files' | 'off' | null) => void };
   note: Note;
   focus?: PaneFocus;
   allNotes: Note[];
@@ -617,17 +618,32 @@ export function NotePane({
         {phone && (
           <button
             className={`dk-icon ${phone.mode ? 'on' : ''}`}
-            title={phone.mode ? `На телефоне — ${phone.mode === 'files' ? 'текст и файлы' : 'только текст'}${phone.own ? '' : ' (как у папки)'}` : 'Не на телефоне'}
+            title={
+              phone.mode
+                ? `На телефоне — ${phone.mode === 'files' ? 'текст и файлы' : 'только текст'}${phone.own || phone.mirror ? '' : ' (как у папки)'}`
+                : phone.mirror
+                  ? 'Только на компьютере — на телефоне её нет'
+                  : 'Не на телефоне'
+            }
             onClick={(e) =>
-              menu(e, [
-                { label: `📱 На телефон — только текст${phone.own === 'text' ? ' ✓' : ''}`, icon: '📱', run: () => phone.set('text') },
-                { label: `📱 На телефон — текст и файлы${phone.own === 'files' ? ' ✓' : ''}`, icon: '📎', run: () => phone.set('files') },
-                { label: `Не на телефон${phone.own === 'off' ? ' ✓' : ''}`, icon: '🚫', run: () => phone.set('off') },
-                { label: `Как у папки${!phone.own ? ' ✓' : ''}`, icon: '↺', run: () => phone.set(null) },
-              ])
+              menu(
+                e,
+                phone.mirror
+                  ? [
+                      { label: `На телефоне — текст${phone.mode === 'text' ? ' ✓' : ''}`, icon: '📱', run: () => phone.set(null) },
+                      { label: `На телефоне — вместе с файлами${phone.mode === 'files' ? ' ✓' : ''}`, icon: '📎', run: () => phone.set('files') },
+                      { label: `Только на компьютере${!phone.mode ? ' ✓' : ''}`, icon: '💻', run: () => phone.set('off') },
+                    ]
+                  : [
+                      { label: `📱 На телефон — только текст${phone.own === 'text' ? ' ✓' : ''}`, icon: '📱', run: () => phone.set('text') },
+                      { label: `📱 На телефон — текст и файлы${phone.own === 'files' ? ' ✓' : ''}`, icon: '📎', run: () => phone.set('files') },
+                      { label: `Не на телефон${phone.own === 'off' ? ' ✓' : ''}`, icon: '🚫', run: () => phone.set('off') },
+                      { label: `Как у папки${!phone.own ? ' ✓' : ''}`, icon: '↺', run: () => phone.set(null) },
+                    ],
+              )
             }
           >
-            {phone.mode === 'files' ? '📱📎' : phone.mode ? '📱' : '📵'}
+            {phone.mode === 'files' ? '📱📎' : phone.mode ? '📱' : phone.mirror ? '💻' : '📵'}
           </button>
         )}
         {scope && !scope.shown && (

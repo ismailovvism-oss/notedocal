@@ -154,7 +154,9 @@ export interface Note {
   /** Постоянный id облачной копии заметки хранилища (не меняется при переименовании файла). */
   cloud?: string;
   /** У облачной копии: откуда она и с какими версиями сверялась (src/lib/kb/phone.ts, VaultSync). */
-  vaultSync?: { vault: string; path: string; at: number; cloudAt: number; mode: 'text' | 'files' };
+  vaultSync?: { vault: string; path: string; at: number; cloudAt: number; mode: 'text' | 'files'; dir?: string };
+  /** У облачной папки: какой папке хранилища она отвечает («зеркало», src/lib/kb/phone.ts). */
+  vaultDir?: { vault: string; path: string };
   /** Показывать ли в базе знаний (окно «База»): true/false — решение хозяина, сильнее правил
    *  по роли и папке; нет поля — по правилам (src/lib/kb/scope.ts). */
   inBase?: boolean;
