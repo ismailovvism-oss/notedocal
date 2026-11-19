@@ -332,6 +332,11 @@ export default function App() {
     for (let i = 2; kbIndex.byName.has(t.toLowerCase()); i++) t = `${base} (${i})`;
     return t;
   }
+  /** Окно комментария или набора закрыли, ничего не сохранив: метку, поставленную ради него, снять. */
+  function closeEmpty(frag: KbFragment) {
+    frag.cancel?.();
+    setDialog(null);
+  }
   function saveComment(frag: KbFragment, text: string) {
     const now = Date.now();
     noteActions.add({
@@ -610,14 +615,14 @@ export default function App() {
         />
       )}
       {dialog?.kind === 'comment' && (
-        <CommentComposer frag={dialog.frag} onSave={(t) => saveComment(dialog.frag, t)} onClose={() => setDialog(null)} />
+        <CommentComposer frag={dialog.frag} onSave={(t) => saveComment(dialog.frag, t)} onClose={() => closeEmpty(dialog.frag)} />
       )}
       {dialog?.kind === 'set' && (
         <SetPicker
           index={kbIndex}
           frag={dialog.frag}
           onAdd={(id, title) => addToSet(dialog.frag, id, title)}
-          onClose={() => setDialog(null)}
+          onClose={() => closeEmpty(dialog.frag)}
         />
       )}
     </div>

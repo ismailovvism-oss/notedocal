@@ -3,7 +3,8 @@
 // - справа кружок ✎: замечание к этому месту (выделили слова — к этим словам). Оно ложится в
 //   сам файл строкой `{>>…<<}` сразу за блоком и показывается карточкой под ним
 //   (./RemarkCard.tsx — с перепиской и состоянием). У списка кружок свой у каждого пункта:
-//   замечание ложится строкой под этим пунктом и показывается под ним же;
+//   замечание ложится строкой под этим пунктом и показывается под ним же. Так же — у строк
+//   абзаца из отдельных строк («Сводка», строки со значком «•»; remarks.ts, linesApart);
 // - слева ручка ⋮⋮ и стрелки: блок переставляется вместе со своими замечаниями.
 // Двойной щелчок по блоку ставит курсор правки на его место.
 
@@ -191,7 +192,7 @@ export function Preview({
       </div>
     ));
   /** Поле нового замечания. */
-  const box = (key: string, from: number, to: number, item = false) =>
+  const box = (key: string, from: number, to: number, item = false, line = false) =>
     draft?.key === key && (
       <div className="pv-edit" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
         {draft.phrase && (
@@ -205,7 +206,7 @@ export function Preview({
         <textarea
           autoFocus
           dir="auto"
-          placeholder={draft.phrase ? 'Замечание к этим словам…' : item ? 'Замечание к этому пункту…' : 'Замечание к этому месту…'}
+          placeholder={draft.phrase ? 'Замечание к этим словам…' : line ? 'Замечание к этой строке…' : item ? 'Замечание к этому пункту…' : 'Замечание к этому месту…'}
           value={draft.text}
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
           onKeyDown={(e) => {
@@ -339,10 +340,11 @@ export function Preview({
                 </div>
                 {b.items ? (
                   // список: у каждого пункта свой кружок и свои замечания
-                  <div className={`pv-list ${b.loose ? 'loose' : ''}`}>
+                  <div className={`pv-list ${b.loose ? 'loose' : ''} ${b.lines ? 'lines' : ''}`}>
                     {b.items.map((it) => {
                       const ik = `i${it.from}`;
-                      const ih = htmlOf(bare(it, it.notes));
+                      // строка абзаца — без отступа в начале: одна она читалась бы как блок кода
+                      const ih = htmlOf(b.lines ? bare(it, it.notes).replace(/^[ \t]+/, '') : bare(it, it.notes));
                       const itext = it.notes.some((r) => r.phrase) ? textOfHtml(ih) : '';
                       const ifound = (r: Remark) => !!r.phrase && itext.includes(squash(r.phrase));
                       return (
@@ -365,10 +367,10 @@ export function Preview({
                                 .map((r) => squash(r.phrase!))
                                 .join('\u0001')}
                             />
-                            {pen(ik, it.notes, 'Замечание к этому пункту. Выделите слова — замечание будет к ним')}
+                            {pen(ik, it.notes, `Замечание к ${b.lines ? 'этой строке' : 'этому пункту'}. Выделите слова — замечание будет к ним`)}
                           </div>
                           {cards(it.notes, ik, (r) => !!r.phrase && !ifound(r), it.from)}
-                          {box(ik, it.from, it.to, true)}
+                          {box(ik, it.from, it.to, true, b.lines)}
                         </div>
                       );
                     })}

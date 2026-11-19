@@ -24,6 +24,16 @@
 //     > первый абзац выноски
 //     > {>>замечание к нему<<}
 //
+// Абзац из отдельных строк (19.11.2026) — каждая кончается жёстким переносом (два пробела или
+// `\`: так пишет «Сводка») либо начинается со значка пункта («•», «—», «1 -»), — читается как
+// список без разметки: замечание лежит строкой прямо под своей строкой (linesApart). Сплошной
+// текст, свёрстанный в несколько строк, — один абзац: замечание к нему целиком, как и было.
+//
+//     **Дела**··
+//     • Полить цветы··
+//     {>>замечание к этой строке<<}
+//     • Купить хлеб··
+//
 // В таблицу строку не вставить (она стала бы строкой таблицы): замечание — за таблицей, с
 // `[к словам: …]` из ячейки под курсором. Внутри блока кода — за блоком, а не в коде.
 //
@@ -200,6 +210,22 @@ function indentOf(s: string): number {
 }
 /** Отступ текста пункта списка: где начинаются его слова. */
 const padOf = (m: RegExpMatchArray) => indentOf(m[1]) + m[2].length + (m[3].length >= 1 && m[3].length <= 4 ? m[3].length : 1);
+/** Жёсткий перенос в конце строки: два пробела или `\` — следующая строка стоит отдельно. */
+const HARD = /( {2,}|\\)$/;
+/** Значок пункта в начале строки, который разметка списком не считает: «• …», «— …», «✓ …»,
+ *  «1 - …», смайлик. */
+const BULLET = /^\s*(?:[•◦▪▫‣⁃∙·●○■□▸▹►▶➤→✓✔✗✘☐☑–—]|\d{1,3}\s*[-–—]|\p{Extended_Pictographic}\uFE0F?)\s+\S/u;
+
+/** Абзац из отдельных строк — список без разметки: у каждой строки своё замечание. Так, если
+ *  каждая строка кончается жёстким переносом или все строки, кроме, может быть, первой
+ *  (заголовка), начинаются со значка пункта. Иначе это сплошной текст, свёрстанный в несколько
+ *  строк (так написаны статьи): замечание к нему целиком. `rows` — строки абзаца без замечаний. */
+export function linesApart(rows: string[]): boolean {
+  if (rows.length < 2) return false;
+  if (rows.slice(0, -1).every((t) => HARD.test(t))) return true;
+  return rows.filter((t) => BULLET.test(t)).length >= 2 && rows.slice(1).every((t) => BULLET.test(t));
+}
+
 /** Замечание строками: перед каждой — отступ и знаки цитаты своего места. */
 const lines = (inner: string, pfx = '') => pfx + '{>>' + inner.replace(/\n/g, '\n' + pfx) + '<<}';
 
@@ -315,6 +341,8 @@ function reader(L: Line[], rem: boolean[], d: number) {
       gap = true;
     }
     if (k < 0) return null;
+    // абзац из отдельных строк: прижатое замечание — к строке, под которой лежит
+    if (!gap && paraOf(k)?.apart) return { a: k, b: k };
     // пункт списка: ближайшая строка с маркером левее замечания (без отступа и без пустой
     // строки — просто ближайшая: так замечание читает и разметка)
     for (let h = k; h >= 0; h--) {
@@ -374,7 +402,24 @@ function reader(L: Line[], rem: boolean[], d: number) {
     const t = T(k)!;
     return !!isItem(k) || FENCE.test(t) || HEADING.test(t) || quoteOf(t).d > 0 || tableHead(k);
   };
-  return { T, live, isItem, itemOf, ownEnd, ownerOf, fenceAt, tableAt, starts };
+  /** Абзац, в котором строка i: его строки с текстом (замечания, прижатые к ним, — между
+   *  ними) и стоят ли строки отдельно (linesApart). null — строка не в абзаце: заголовок,
+   *  пункт списка, таблица, код. */
+  function paraOf(i: number): { rows: number[]; apart: boolean } | null {
+    const row = (k: number) => live(k) && !starts(k);
+    if (!row(i) || itemOf(i) || tableAt(i) || fenceAt(i)) return null;
+    /** Следующая строка с текстом в сторону step: через строки замечаний, но не через пустые. */
+    const next = (k: number, step: -1 | 1) => {
+      let p = k + step;
+      while (p >= 0 && p < L.length && rem[p] && T(p) !== null) p += step;
+      return row(p) ? p : -1;
+    };
+    const rows = [i];
+    for (let p = next(i, -1); p >= 0; p = next(p, -1)) rows.unshift(p);
+    for (let p = next(i, 1); p >= 0; p = next(p, 1)) rows.push(p);
+    return { rows, apart: linesApart(rows.map((k) => T(k)!)) };
+  }
+  return { T, live, isItem, itemOf, ownEnd, ownerOf, fenceAt, tableAt, starts, paraOf };
 }
 
 interface Scan {
@@ -469,22 +514,25 @@ function cellAt(row: string, col: number): string {
   return p;
 }
 
-/** Куда вписать замечание к пункту списка, который идёт через место `pos`: место и то, что
- *  стоит перед каждой строкой замечания (знаки цитаты и отступ). null — там не пункт списка. */
+/** Куда вписать замечание к пункту списка (или строке абзаца из отдельных строк), который идёт
+ *  через место `pos`: место и то, что стоит перед каждой строкой замечания (знаки цитаты и
+ *  отступ). null — там не пункт и не такая строка. */
 function itemSlot(S: Scan, pos: number): { at: number; pfx: string } | null {
   const i = S.L.findIndex((l) => pos >= l.from && pos <= l.to);
   if (i < 0) return null;
   const d = quoteOf(S.L[i].text).d;
   const R = S.at(d);
   const it = R.itemOf(i);
-  if (!it) return null;
-  return { at: S.L[R.ownEnd(i)].to, pfx: '> '.repeat(d) + ' '.repeat(it.pad) };
+  if (it) return { at: S.L[R.ownEnd(i)].to, pfx: '> '.repeat(d) + ' '.repeat(it.pad) };
+  // строка абзаца из отдельных строк — тоже «пункт»: замечание ляжет прямо под ней
+  return R.paraOf(i)?.apart ? { at: S.L[i].to, pfx: '> '.repeat(d) } : null;
 }
 
 /** Замечание к месту, где стоит курсор: уже есть — где его текст (править); нет — что вставить.
  *  `cursor` — куда поставить курсор после вставки (внутрь `{>>|<<}`).
- *  Пункт списка и абзац выноски — замечание строкой прямо под ними; обычный абзац, таблица и
- *  блок кода — отдельным абзацем следом (в таблице — со словами ячейки под курсором).
+ *  Пункт списка, строка абзаца из отдельных строк (linesApart) и абзац выноски — замечание
+ *  строкой прямо под ними; обычный абзац, таблица и блок кода — отдельным абзацем следом (в
+ *  таблице — со словами ячейки под курсором).
  *  `phrase` — выделенные слова (см. phraseOf): замечание к ним всегда новое, `[к словам: …]`.
  *  `whole` — ко всей таблице, без слов ячейки (значок у таблицы, нарисованной целиком). */
 export function remarkAt(doc: string, pos: number, phrase?: string, whole = false): { existing: Remark } | { change: Change; cursor: number } {
@@ -537,6 +585,8 @@ export function remarkAt(doc: string, pos: number, phrase?: string, whole = fals
   // пункт списка: строкой под его словами, с отступом пункта
   const it = R.itemOf(i);
   if (it) return done(R.ownEnd(i), pre + ' '.repeat(it.pad), true);
+  // абзац из отдельных строк («Сводка», строки со значком «•»): строкой под своей строкой
+  if (R.paraOf(i)?.apart) return done(i, pre, true);
   // абзац: вниз до пустой строки, замечания или начала другого блока
   let j = i;
   if (!HEADING.test(R.T(i)!)) while (R.live(j + 1) && !R.starts(j + 1)) j++;
@@ -614,8 +664,9 @@ export function remarkAfter(doc: string, from: number, to: number, text: string,
   return apart(doc, from + doc.slice(from, to).trimEnd().length, buildInner({ text, phrase }));
 }
 
-/** Новое замечание к пункту списка, который идёт через место `pos`: строкой под его словами, с
- *  отступом пункта. Там не пункт списка — отдельным абзацем за этой строкой. */
+/** Новое замечание к пункту списка (или строке абзаца из отдельных строк), который идёт через
+ *  место `pos`: строкой под его словами, с отступом пункта. Там не пункт — отдельным абзацем
+ *  за этой строкой. */
 export function remarkInItem(doc: string, pos: number, text: string, phrase?: string): Change {
   const inner = buildInner({ text, phrase });
   const slot = itemSlot(scan(doc), pos);

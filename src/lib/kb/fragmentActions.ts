@@ -20,6 +20,8 @@ export async function runFragmentAction(
   spans: Span[],
   note: FragmentNote,
   kb: KbApi | null,
+  /** Снять метку `anchor` с текста: окно комментария или набора закрыли, ничего не сохранив. */
+  undo?: (anchor: string) => void,
 ): Promise<string | null> {
   if (action === 'unanchor') {
     const names = spans.flatMap((s) => anchorsAt(body, s.from));
@@ -37,7 +39,9 @@ export async function runFragmentAction(
   const r = addAnchor(body, spans);
   if (action === 'anchor') return r.existed ? null : r.text;
   if (!kb || !note.id) throw new Error('Сначала сохраните заметку');
-  const frag = { noteId: note.id, title: note.title, anchor: r.name, excerpt: excerpt(body, spans) };
+  // метку поставили только что и только ради окна: закроют его пустым — она снимется
+  const cancel = !r.existed && undo ? () => undo(r.name) : undefined;
+  const frag = { noteId: note.id, title: note.title, anchor: r.name, excerpt: excerpt(body, spans), cancel };
   // окно комментария или набора откроется поверх; текст с меткой вызывающий сохраняет сразу
   queueMicrotask(() => (action === 'comment' ? kb.comment(frag) : kb.addToSet(frag)));
   return r.existed ? null : r.text;

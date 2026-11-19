@@ -152,3 +152,32 @@ test('арабский: огласовка не отрывается от бук
   assert.equal(r.text, 'قَالَ <span data-a="ar12">رَسُولُ</span> اللَّهِ');
   assert.equal(r.text.replace(/<[^>]+>/g, ''), src);
 });
+
+test('комментарий: окно закрыли пустым — метка, поставленная ради него, снимается', async () => {
+  const { runFragmentAction } = await import('../src/lib/kb/fragmentActions.ts');
+  const body = 'Первый абзац о доводе.\n\nقَالَ رَسُولُ اللَّهِ ﷺ';
+  const note = { id: 'n1', title: 'Заметка' };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let text = body;
+  let frag;
+  const undo = (name) => (text = removeAnchor(text, name));
+  text = await runFragmentAction('comment', body, [at(body, 'о доводе')], note, { comment: (f) => (frag = f) }, undo);
+  await tick();
+  assert.ok(text.includes('<span data-a="'));
+  // «Отмена» в окне: текст — как до нажатия, арабская строка цела
+  frag.cancel();
+  assert.equal(text, body);
+  // метка на словах уже стояла (к ним есть ссылка или другой комментарий) — отмена её не трогает
+  const marked = addAnchor(body, [at(body, 'о доводе')], { random: fixed }).text;
+  let again;
+  const same = await runFragmentAction('comment', marked, [at(marked, 'о доводе')], note, { comment: (f) => (again = f) }, () => assert.fail('чужую метку не снимать'));
+  await tick();
+  assert.equal(same, null);
+  assert.equal(again.cancel, undefined);
+  // набор — то же самое
+  let set;
+  text = await runFragmentAction('set', body, [at(body, 'о доводе')], note, { addToSet: (f) => (set = f) }, undo);
+  await tick();
+  set.cancel();
+  assert.equal(text, body);
+});

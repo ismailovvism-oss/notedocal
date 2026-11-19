@@ -1,7 +1,7 @@
 // Тесты замечаний в файле ({>>…<<} к абзацу, блок %%замечания), как в md-редакторе. npm test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, applyAll, buildInner, dropEmptyRemarks, editRemark, moveRemark, parseInner, replyRemark, toGeneral, generalItems, parseRemarks, phraseOf, remarkAt, remarkSpots, remarksText, removeRemark, writeGeneral } from '../src/lib/kb/remarks.ts';
+import { apply, applyAll, buildInner, dropEmptyRemarks, editRemark, moveRemark, parseInner, replyRemark, toGeneral, generalItems, linesApart, parseRemarks, phraseOf, remarkAt, remarkSpots, remarksText, removeRemark, writeGeneral } from '../src/lib/kb/remarks.ts';
 
 const DOC = `# Заголовок
 
@@ -416,4 +416,80 @@ test('значки ✎ в правке: у каких строк стоят и �
   assert.deepEqual(spots.map((s) => starts.indexOf(s.at)), [0, 2, 6, 8, 10, 12, 14, 19]);
   assert.deepEqual(spots.filter((s) => s.on).map((s) => starts.indexOf(s.at)), [2, 6]);
   assert.deepEqual(remarkSpots(''), []);
+});
+
+// «Сводка»: строки с жёстким переносом (два пробела в конце) и значком «•» — не список разметки
+const SV = '**Дела** (3)  \n• Полить цветы  \n• Купить хлеб  \n• Написать письмо  \n  \n**Завтра**  \n• Позвонить  ';
+
+test('абзац из отдельных строк: замечание — под своей строкой, а не за всем абзацем', () => {
+  const out = penAt(SV, 'Полить');
+  assert.equal(out, '**Дела** (3)  \n• Полить цветы  \n{>>замечание<<}\n• Купить хлеб  \n• Написать письмо  \n  \n**Завтра**  \n• Позвонить  ');
+  const [r] = parseRemarks(out);
+  assert.equal(r.anchor, '• Полить цветы');
+  assert.equal(out.slice(r.anchorAt, r.anchorTo), '• Полить цветы  ');
+  // у строки уже есть замечание — править его; у соседней, у заголовка, у последней — своё
+  assert.equal(remarkAt(out, out.indexOf('Полить')).existing.text, 'замечание');
+  const two = penAt(out, 'Написать', 'к последней');
+  assert.ok(two.includes('• Написать письмо  \n{>>к последней<<}\n  \n**Завтра**'));
+  const three = penAt(two, 'Дела', 'к заголовку');
+  assert.ok(three.startsWith('**Дела** (3)  \n{>>к заголовку<<}\n• Полить цветы  \n{>>замечание<<}\n• Купить'));
+  assert.deepEqual(parseRemarks(three).map((x) => [x.text, x.anchor]), [
+    ['к заголовку', 'Дела (3)'],
+    ['замечание', '• Полить цветы'],
+    ['к последней', '• Написать письмо'],
+  ]);
+  // строка между двумя замечаниями — по-прежнему своя: абзац замечаниями не рвётся
+  assert.ok(penAt(three, 'Купить', 'к средней').includes('• Купить хлеб  \n{>>к средней<<}\n• Написать письмо  \n{>>к последней<<}'));
+  // значки ✎ в правке: оранжевый только у строки с замечанием
+  const on = remarkSpots(out).filter((s) => s.on).map((s) => out.slice(s.at, s.at + 8));
+  assert.deepEqual(on, ['• Полить']);
+  // ответ, правка и снятие — соседние строки и их переносы целы
+  const replied = apply(out, replyRemark(out, r, '✓', 'Уже полил'));
+  assert.ok(replied.includes('• Полить цветы  \n{>>замечание\n✓ Уже полил<<}\n• Купить хлеб  \n'));
+  assert.equal(apply(replied, removeRemark(replied, parseRemarks(replied)[0])), SV);
+  assert.equal(dropEmptyRemarks(apply(SV, remarkAt(SV, SV.indexOf('Купить')).change)), SV);
+});
+
+test('абзац из отдельных строк: замечание через пустую строку — ко всему абзацу, как раньше', () => {
+  const doc = '**Дела**  \n• Полить цветы  \n• Купить хлеб  \n\n{>>ко всему<<}\n\nДальше.';
+  const [r] = parseRemarks(doc);
+  assert.equal(r.anchor, 'Дела • Полить цветы • Купить хлеб');
+  // к строке при этом заводится своё; перенос замечания к строке — под неё
+  const own = penAt(doc, 'Купить', 'к строке');
+  assert.ok(own.includes('• Купить хлеб  \n{>>к строке<<}\n\n{>>ко всему<<}\n\nДальше.'));
+  assert.deepEqual(parseRemarks(own).map((x) => x.anchor), ['• Купить хлеб', 'Дела • Полить цветы • Купить хлеб']);
+  const moved = applyAll(doc, moveRemark(doc, r, doc.indexOf('• Полить'), doc.indexOf('• Купить'), true));
+  assert.equal(moved, '**Дела**  \n• Полить цветы  \n{>>ко всему<<}\n• Купить хлеб  \n\nДальше.');
+  assert.equal(parseRemarks(moved)[0].anchor, '• Полить цветы');
+});
+
+test('строки со значком пункта без жёсткого переноса — тоже отдельные; сплошной текст — один абзац', () => {
+  assert.equal(penAt('Купить:\n• молоко\n• хлеб', 'молоко'), 'Купить:\n• молоко\n{>>замечание<<}\n• хлеб');
+  assert.equal(penAt('1 - икрар\n2 - тасдик\n3 - марифа', 'тасдик'), '1 - икрар\n2 - тасдик\n{>>замечание<<}\n3 - марифа');
+  assert.equal(penAt('— первое\n— второе', 'второе'), '— первое\n— второе\n{>>замечание<<}');
+  // в выноске — со знаком цитаты
+  assert.equal(penAt('> раз  \n> два  \n> три', 'два'), '> раз  \n> два  \n> {>>замечание<<}\n> три');
+  // свёрстанный в несколько строк текст — один абзац, даже если строка случайно началась с тире
+  const prose = 'Первая строка сплошного текста тянется до самого края и переходит на\n— вторую, которая случайно началась с тире, и дальше текст идёт как\nни в чём не бывало, до самой точки.';
+  assert.equal(penAt(prose, 'вторую'), prose + '\n\n{>>замечание<<}');
+  assert.equal(parseRemarks(prose + '\n\n{>>ко всему<<}')[0].anchor.startsWith('Первая строка'), true);
+  // один значок на абзац — мало: это не список
+  assert.equal(penAt('Заголовок\n• один пункт', 'один'), 'Заголовок\n• один пункт\n\n{>>замечание<<}');
+  // арабские строки с огласовками целы
+  const ar = 'قَالَ رَسُولُ اللَّهِ ﷺ  \nإِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ  \nوَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى';
+  const arOut = penAt(ar, 'إِنَّمَا الْأَعْمَالُ');
+  assert.equal(arOut, 'قَالَ رَسُولُ اللَّهِ ﷺ  \nإِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ  \n{>>замечание<<}\nوَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى');
+  assert.equal(parseRemarks(arOut)[0].anchor, 'إِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ');
+});
+
+test('что считается абзацем из отдельных строк', () => {
+  assert.equal(linesApart(['одна строка  ']), false);
+  assert.equal(linesApart(['раз  ', 'два  ', 'три']), true); // жёсткие переносы; у последней не нужен
+  assert.equal(linesApart(['раз\\', 'два']), true);
+  assert.equal(linesApart(['раз  ', 'два', 'три']), false); // один перенос мягкий — сплошной текст
+  assert.equal(linesApart(['• раз', '• два']), true);
+  assert.equal(linesApart(['Заголовок', '✓ раз', '☐ два']), true);
+  assert.equal(linesApart(['☀️ утро', '🕌 када']), true);
+  assert.equal(linesApart(['Это было в', '1986. году, давно', 'и неправда.']), false);
+  assert.equal(linesApart(['Текст', '— и дальше текст', 'ещё текст']), false);
 });

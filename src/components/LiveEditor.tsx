@@ -16,7 +16,7 @@ import { runFragmentAction, type FragmentAction } from '../lib/kb/fragmentAction
 import { FragmentButtons } from './FragmentButtons';
 import type { LiveEditorProps } from './liveEditorTypes';
 import { useKb, type KbApi } from '../lib/kb/ui';
-import { addAnchor, anchorsAt, dropEmptyAnchors, excerpt } from '../lib/kb/edit';
+import { addAnchor, anchorsAt, dropEmptyAnchors, excerpt, removeAnchor } from '../lib/kb/edit';
 import { fmtSeconds, useRecorder } from '../lib/recorder';
 import { attachmentsReady, uploadAttachment } from '../lib/attachments';
 import { useLocalStorage } from '../lib/storage';
@@ -543,7 +543,17 @@ export default function LiveEditor({
     const spans = [...pendingPieces(st), ...st.selection.ranges.filter((r) => !r.empty).map((r) => ({ from: r.from, to: r.to }))];
     const body = st.doc.toString();
     try {
-      const next = await runFragmentAction(action, body, spans, { id: noteId, title: noteTitle ?? '' }, kbRef.current);
+      // окно комментария (набора) закрыли, ничего не написав: метку ставили ради него — снять
+      const undo = (name: string) => {
+        const cur = viewRef.current;
+        if (!cur) return;
+        const doc = cur.state.doc.toString();
+        const back = removeAnchor(doc, name);
+        if (back === doc) return;
+        cur.dispatch({ changes: diff(doc, back), filter: false });
+        onCommit?.(dropEmptyAnchors(back));
+      };
+      const next = await runFragmentAction(action, body, spans, { id: noteId, title: noteTitle ?? '' }, kbRef.current, undo);
       const v = viewRef.current;
       if (!v) return;
       if (next !== null && v.state.doc.toString() === body) {

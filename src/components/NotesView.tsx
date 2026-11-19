@@ -24,7 +24,7 @@ import { FragmentButtons } from './FragmentButtons';
 import { LiveEditor } from './LazyLiveEditor';
 import type { LiveEditorHandle } from './liveEditorTypes';
 import { CommentsMargin } from './Comments';
-import { addAnchor, dropEmptyAnchors, anchorsAt, excerpt, locateSelection, type Span } from '../lib/kb/edit';
+import { addAnchor, dropEmptyAnchors, anchorsAt, excerpt, locateSelection, removeAnchor, type Span } from '../lib/kb/edit';
 import { runFragmentAction, type FragmentAction } from '../lib/kb/fragmentActions';
 import { checkNewTag, tagCards } from '../lib/kb/tags';
 import { notesWithTag } from '../lib/kb/index';
@@ -430,8 +430,10 @@ export function NoteModal({
     }
     if (!spans.length) return;
     try {
-      const next = await runFragmentAction(action, body, spans, { id: note.id, title }, kb);
-      if (next !== null) saveBody(next);
+      // окно комментария (набора) закрыли, ничего не написав: метку ставили ради него — снять
+      let cur = body;
+      const next = await runFragmentAction(action, body, spans, { id: note.id, title }, kb, (name) => saveBody(removeAnchor(cur, name)));
+      if (next !== null) saveBody((cur = next));
       setReadPieces([]);
       setReadBar(null);
       window.getSelection()?.removeAllRanges();

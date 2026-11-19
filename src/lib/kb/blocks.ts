@@ -6,9 +6,10 @@
 // Без React и CodeMirror; тесты — scripts/kbblocks.test.mjs.
 
 import { marked } from 'marked';
-import { generalRange, parseRemarks, type Change, type Remark } from './remarks.ts';
+import { generalRange, linesApart, parseRemarks, type Change, type Remark } from './remarks.ts';
 
-/** Пункт списка верхнего уровня: свой ✎ и свои замечания (строками под его словами). */
+/** Пункт списка верхнего уровня (или строка абзаца из отдельных строк): свой ✎ и свои
+ *  замечания (строками под его словами). */
 export interface Item {
   from: number;
   to: number;
@@ -25,8 +26,10 @@ export interface Block {
   notes: Remark[];
   /** Замечания внутри самого блока — строкой под пунктом списка, под абзацем выноски. */
   inner: Remark[];
-  /** У списка — его пункты. */
+  /** У списка — его пункты; у абзаца из отдельных строк (`lines`) — его строки. */
   items?: Item[];
+  /** Абзац из отдельных строк (remarks.ts, linesApart): строки — как пункты списка. */
+  lines?: boolean;
   /** Список с пустыми строками между пунктами. */
   loose?: boolean;
 }
@@ -34,14 +37,44 @@ export interface Block {
 const REMARK_ONLY = /^\s*(\{>>[\s\S]*<<\}|%%(?!🎤:)[\s\S]*%%)\s*$/;
 const FOOT_DEF = /^\s*\[\^[^\]\s]+\]:/;
 
+/** Текст для разбора на блоки: слова замечаний-строк заменены буквами той же длины. Иначе
+ *  строка замечания, начатая с «- », «1. », «#», читалась бы как разметка и рвала свой абзац.
+ *  Отступ и знаки `>` перед замечанием остаются: по ним оно внутри пункта или цитаты. */
+function masked(src: string, lone: Remark[]): string {
+  let out = src;
+  for (const r of lone) {
+    const body = src.slice(r.from, r.to).replace(/^([ \t>]*)(.*)$/gm, (_, pfx: string, rest: string) => pfx + 'x'.repeat(rest.length));
+    out = out.slice(0, r.from) + body + out.slice(r.to);
+  }
+  return out;
+}
+
+/** Строки абзаца как пункты — каждая со своими замечаниями (строками под ней). null — абзац
+ *  сплошной (linesApart): он остаётся одним местом. */
+function rowsOf(b: Block, lone: Remark[]): Item[] | null {
+  const starts: number[] = [];
+  let p = 0;
+  for (const line of b.raw.split('\n')) {
+    const from = b.from + p;
+    p += line.length + 1;
+    if (line.trim() && !lone.some((r) => from >= r.from && from < r.to)) starts.push(from);
+  }
+  const end = (i: number) => (i + 1 < starts.length ? starts[i + 1] : b.to);
+  const text = (i: number) => b.raw.slice(starts[i] - b.from).split('\n')[0];
+  if (!linesApart(starts.map((_, i) => text(i)))) return null;
+  // строка — до начала следующей: вместе с замечаниями, что лежат под ней
+  return starts.map((from, i) => ({ from, to: end(i), raw: b.raw.slice(from - b.from, end(i) - b.from), notes: b.inner.filter((r) => r.from >= from && r.from < end(i)) }));
+}
+
 /** Блоки верхнего уровня; замечания-строки — при своём блоке. Блок общих замечаний и
  *  определения сносок блоками не считаются. null — разбор не сошёлся с текстом. */
 export function blocksOf(src: string, remarks: Remark[] = parseRemarks(src)): Block[] | null {
-  const tokens = marked.lexer(src);
-  // места считаются по исходным кускам: разбор обязан вернуть текст как есть
-  if (tokens.map((t) => t.raw).join('') !== src) return null;
-  const gen = generalRange(src);
   const lone = remarks.filter((r) => r.kind === 'par' && !r.inline);
+  const text = masked(src, lone);
+  const tokens = marked.lexer(text);
+  // места считаются по исходным кускам: разбор обязан вернуть текст как есть
+  if (tokens.map((t) => t.raw).join('') !== text) return null;
+  const gen = generalRange(src);
   const standalone = new Map(lone.map((r) => [r.from, r]));
   const out: Block[] = [];
   let at = 0;
@@ -50,8 +83,10 @@ export function blocksOf(src: string, remarks: Remark[] = parseRemarks(src)): Bl
     at += t.raw.length;
     if (t.type === 'space') continue;
     if (gen && from < gen.to && at > gen.from) continue;
-    if (FOOT_DEF.test(t.raw)) continue;
-    if (REMARK_ONLY.test(t.raw)) {
+    // сам текст блока — из исходника: в `t.raw` слова замечаний заменены
+    const raw = src.slice(from, at);
+    if (FOOT_DEF.test(raw)) continue;
+    if (REMARK_ONLY.test(raw)) {
       // в одном куске разбора может лежать несколько замечаний подряд
       const mine = [...standalone.values()].filter((r) => r.from >= from && r.from < at);
       if (mine.length) {
@@ -60,7 +95,7 @@ export function blocksOf(src: string, remarks: Remark[] = parseRemarks(src)): Bl
         continue;
       }
     }
-    const b: Block = { from, to: at, raw: t.raw, notes: [], inner: lone.filter((r) => r.from > from && r.from < at) };
+    const b: Block = { from, to: at, raw, notes: [], inner: lone.filter((r) => r.from > from && r.from < at) };
     if (t.type === 'list') {
       // пункты — по кускам разбора; не сошлось с текстом — список остаётся одним блоком
       const items: Item[] = [];
@@ -69,11 +104,18 @@ export function blocksOf(src: string, remarks: Remark[] = parseRemarks(src)): Bl
         const a = it.raw ? t.raw.indexOf(it.raw, p) : -1;
         if (a < 0) break;
         p = a + it.raw.length;
-        items.push({ from: from + a, to: from + p, raw: it.raw, notes: b.inner.filter((r) => r.from >= from + a && r.from < from + p) });
+        items.push({ from: from + a, to: from + p, raw: raw.slice(a, p), notes: b.inner.filter((r) => r.from >= from + a && r.from < from + p) });
       }
       if (items.length === (t as { items: unknown[] }).items.length) {
         b.items = items;
         b.loose = !!(t as { loose?: boolean }).loose;
+      }
+    } else if (t.type === 'paragraph') {
+      // абзац из отдельных строк («Сводка», строки со значком «•»): строки — как пункты
+      const rows = rowsOf(b, lone);
+      if (rows) {
+        b.items = rows;
+        b.lines = true;
       }
     }
     out.push(b);

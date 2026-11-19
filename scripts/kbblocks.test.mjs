@@ -181,3 +181,28 @@ test('сравнение версий: ответ Claude в замечании �
   // «как было» — без строк замечаний
   assert.equal(d.now[0].was, '- пункт один про довод\n- пункт два');
 });
+
+test('абзац из отдельных строк: строки — как пункты, у каждой свои замечания', () => {
+  // во втором замечании строка начата с «- »: разметкой она считаться не должна
+  const doc = 'Вступление.\n\n**Дела**  \n• Полить цветы  \n{>>уже полил\n- и это видно по земле<<}\n• Купить хлеб  \n\n{>>ко всему<<}\n\nСплошной текст,\nсвёрстанный в две строки.';
+  const b = blocksOf(doc);
+  assert.equal(b.length, 3);
+  const p = b[1];
+  assert.equal(p.lines, true);
+  assert.deepEqual(p.items.map((i) => [bare(i, i.notes).trimEnd(), i.notes.map((r) => r.text)]), [
+    ['**Дела**', []],
+    ['• Полить цветы', ['уже полил\n- и это видно по земле']],
+    ['• Купить хлеб', []],
+  ]);
+  assert.equal(doc.slice(p.items[1].from, p.items[1].from + 8), '• Полить');
+  assert.deepEqual(p.notes.map((r) => r.text), ['ко всему']);
+  assert.equal(bare(p, p.inner).trimEnd(), '**Дела**  \n• Полить цветы  \n• Купить хлеб');
+  // сплошной текст в несколько строк — одно место, как и было
+  assert.equal(b[2].items, undefined);
+  assert.equal(b[2].lines, undefined);
+  // абзац переезжает вместе с замечаниями строк и своим; ответ в замечании — не правка текста
+  const out = applyAll(doc, moveUnit(doc, b, 1, 0).changes);
+  assert.ok(out.startsWith('**Дела**  \n• Полить цветы  \n{>>уже полил\n- и это видно по земле<<}\n• Купить хлеб  \n\n{>>ко всему<<}\n\nВступление.'));
+  assert.equal(out.length, doc.length);
+  assert.ok(diffBlocks(doc, doc.replace('по земле<<}', 'по земле\n✓ убрал<<}')).now.every((x) => x.kind === 'same'));
+});
