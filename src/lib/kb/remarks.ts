@@ -223,7 +223,9 @@ const BULLET = /^\s*(?:[•◦▪▫‣⁃∙·●○■□▸▹►▶➤→✓
 export function linesApart(rows: string[]): boolean {
   if (rows.length < 2) return false;
   if (rows.slice(0, -1).every((t) => HARD.test(t))) return true;
-  return rows.filter((t) => BULLET.test(t)).length >= 2 && rows.slice(1).every((t) => BULLET.test(t));
+  // значок может стоять за меткой на словах: `<span data-a="…">• пункт</span>`
+  const bullet = (t: string) => BULLET.test(t.replace(/^(?:\s*<\/?[a-zA-Z][^>\n]*>)+/, ''));
+  return rows.filter(bullet).length >= 2 && rows.slice(1).every(bullet);
 }
 
 /** Замечание строками: перед каждой — отступ и знаки цитаты своего места. */

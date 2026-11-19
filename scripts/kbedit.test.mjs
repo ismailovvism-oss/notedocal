@@ -181,3 +181,28 @@ test('комментарий: окно закрыли пустым — метк�
   set.cancel();
   assert.equal(text, body);
 });
+
+test('метки без комментария: пустые и те, на которые только ссылаются', async () => {
+  const { marksWithoutComment } = await import('../src/lib/kb/edit.ts');
+  const src = '<span data-a="aaa1">• первая строка</span>  \n• вторая <span data-a="bbb2">со словами</span>  \nтретья <span data-a="ccc3">с ссылкой</span>\n\nАбзац целиком ^ddd4';
+  const incoming = [
+    { kind: 'comment', anchor: 'bbb2' },
+    { kind: 'mention', anchor: 'ccc3' },
+    { kind: 'mention', anchor: 'CCC3' },
+    { kind: 'mention' }, // ссылка на заметку целиком — не на метку
+  ];
+  assert.deepEqual(
+    marksWithoutComment(src, incoming).map((m) => [m.name, m.text, m.refs]),
+    [
+      ['aaa1', '• первая строка', 0],
+      ['ccc3', 'с ссылкой', 2],
+      ['ddd4', 'Абзац целиком', 0],
+    ],
+  );
+  // без входящих ссылок — все метки, по порядку в тексте
+  const all = marksWithoutComment(src, []);
+  assert.deepEqual(all.map((m) => m.name), ['aaa1', 'bbb2', 'ccc3', 'ddd4']);
+  assert.ok(all.every((m, i) => !i || m.start > all[i - 1].start));
+  // пустую метку сняли — текст и перенос строки целы
+  assert.equal(removeAnchor(src, 'aaa1').split('\n')[0], '• первая строка  ');
+});

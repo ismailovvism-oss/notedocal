@@ -14,7 +14,7 @@ import { buildIndex, planRename } from '../lib/kb/index';
 import { KbContext, useKb, type KbApi, type KbFragment, type KbPicked } from '../lib/kb/ui';
 import { OTHER, planTagRename, computeFacets, searchTags, selectedTags, tagCards, toggleTag, type Facets, type Selection } from '../lib/kb/tags';
 import { findLinks, normTag } from '../lib/kb/syntax';
-import { linkText } from '../lib/kb/edit';
+import { linkText, marksWithoutComment } from '../lib/kb/edit';
 import { searchNotes } from '../lib/kb/search';
 import { SERVICE_FOLDERS, folderTitles, scopeOf, type ScopeWhy } from '../lib/kb/scope';
 import { TYPE_BADGE } from '../lib/noteTypes';
@@ -1098,7 +1098,8 @@ function Desktop() {
     return {
       remarks: b ? parseRemarks(b).length : 0,
       foot: b ? parseFootnotes(b).length : 0,
-      comments: note ? (index.incoming.get(note.id) ?? []).filter((r) => r.kind === 'comment').length : 0,
+      // вместе с пустыми метками (нажали «Комментарий» и не написали): их тоже надо увидеть и снять
+      comments: note ? (index.incoming.get(note.id) ?? []).filter((r) => r.kind === 'comment').length + (b ? marksWithoutComment(b, index.incoming.get(note.id) ?? []).filter((m) => !m.refs).length : 0) : 0,
       links: b ? findLinks(b).length : 0,
     };
   }, [note, index]);

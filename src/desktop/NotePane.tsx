@@ -22,7 +22,7 @@ import { useCommentRefs, useKb } from '../lib/kb/ui';
 import { findAnchors, findLinks, type WikiLink } from '../lib/kb/syntax';
 import type { LinkRef } from '../lib/kb/index';
 import { Backlinks } from '../components/Backlinks';
-import { dropEmptyAnchors } from '../lib/kb/edit';
+import { dropEmptyAnchors, marksWithoutComment, removeAnchor, type BareMark } from '../lib/kb/edit';
 import { checkNewTag, tagCards } from '../lib/kb/tags';
 import { OWN_KEYS, fieldsOf, schemas } from '../lib/kb/schema';
 import type { ScopeWhy } from '../lib/kb/scope';
@@ -219,6 +219,9 @@ export function NotePane({
     const anchors = findAnchors(body);
     return commentRefs.map((ref) => ({ ref, pos: ref.anchor ? (anchors.get(ref.anchor)?.[0]?.start ?? anchors.get(ref.anchor.toLowerCase())?.[0]?.start) : undefined, frag: ref.anchor ? anchors.get(ref.anchor)?.map((p) => p.text).join(' … ') : ref.heading }));
   }, [rail, body, commentRefs]);
+  // метки без комментария: нажали «Комментарий» и не написали (или на слова только ссылаются) —
+  // их тоже показать, иначе пустую метку не найти и не снять
+  const marks = useMemo(() => (rail === 'comments' ? marksWithoutComment(body, kb.index.incoming.get(note.id) ?? []) : []), [rail, body, kb.index, note.id]);
   // поиск и замена в тексте (Ctrl+F, Ctrl+H) — src/lib/kb/find.ts
   const [finder, setFinder] = useState<{ q: string; rep: string; cased: boolean; replace: boolean } | null>(null);
   const [found, setFound] = useState({ i: 0, n: 0 });
@@ -1099,6 +1102,7 @@ export function NotePane({
             cur={cur}
             links={links}
             comments={comments}
+            marks={marks}
             noteId={note.id}
           />,
           toolsSlot,
@@ -1216,6 +1220,7 @@ function Tools({
   cur,
   links,
   comments,
+  marks,
   noteId,
 }: {
   /** Карточка замечания, на которую показали из текста (show — открыть на ней панель). */
@@ -1224,6 +1229,8 @@ function Tools({
   links: WikiLink[];
   /** Комментарии к словам этой заметки: заметка-комментарий, место её метки в тексте, слова. */
   comments: { ref: LinkRef; pos?: number; frag?: string }[];
+  /** Метки в тексте, к которым комментария нет (пустые и те, на которые только ссылаются). */
+  marks: BareMark[];
   noteId: string;
   /** Перенести замечание к другому абзацу (дальше — щелчок по абзацу в просмотре). */
   onMove: (r: Remark) => void;
@@ -1263,6 +1270,8 @@ function Tools({
     const t = h()?.text() ?? '';
     return { t, r: parseRemarks(t).find((x) => x.n === r.n && x.kind === r.kind) };
   };
+  // комментарий правится на месте (вкладка «Комментарии»)
+  const [cEdit, setCEdit] = useState<{ id: string; text: string } | null>(null);
   // новое общее замечание пишется на месте
   const [gen, setGen] = useState<string | null>(null);
   const saveGen = () => {
@@ -1468,43 +1477,141 @@ function Tools({
     );
   }
   if (tab === 'comments') {
+    /** Снять метку со слов: одной правкой текста, от первого отличия до последнего. */
+    const unmark = (name: string) => {
+      const e = h();
+      if (!e) return;
+      const t = e.text();
+      const next = removeAnchor(t, name);
+      if (next === t) return;
+      let a = 0;
+      while (a < next.length && t[a] === next[a]) a++;
+      let z = 0;
+      while (z < next.length - a && t[t.length - 1 - z] === next[next.length - 1 - z]) z++;
+      e.apply({ from: a, to: t.length - z, insert: next.slice(a, next.length - z) });
+    };
+    /** Кто ещё ссылается на метку, кроме заметки `except`. */
+    const refsTo = (name: string, except: string) => (kb.index.incoming.get(noteId) ?? []).filter((r) => r.anchor?.toLowerCase() === name.toLowerCase() && r.from !== except).length;
+    const dropComment = (ref: LinkRef) => {
+      if (!confirm('Удалить этот комментарий?')) return;
+      kb.removeNote(ref.from);
+      // метка стояла только ради него — снять и её; на слова ещё ссылаются — оставить
+      if (ref.anchor && !refsTo(ref.anchor, ref.from)) unmark(ref.anchor);
+      setCEdit(null);
+    };
+    const saveEdit = () => {
+      if (!cEdit) return;
+      const v = cEdit.text.trim();
+      if (v && v !== (kb.index.byId.get(cEdit.id)?.body ?? '').trim()) kb.updateNote(cEdit.id, { body: v });
+      setCEdit(null);
+    };
+    const dropMark = (m: BareMark) => {
+      if (m.refs && !confirm(`На эти слова ссылаются (${m.refs}). Снять метку? Ссылки на них станут пустыми.`)) return;
+      unmark(m.name);
+    };
+    const writeTo = (m: BareMark) =>
+      kb.comment({ noteId, title: kb.index.byId.get(noteId)?.title ?? '', anchor: m.name, excerpt: m.text.length > 40 ? m.text.slice(0, 40).replace(/\s+\S*$/, '') + '…' : m.text });
+    /** Щелчок по карточке не уводит выделение из текста — кроме поля правки комментария. */
+    const keepText = (e: React.MouseEvent) => !(e.target as HTMLElement).closest('textarea') && e.preventDefault();
+    const stop = (e: React.MouseEvent) => e.stopPropagation();
+    const empty = marks.filter((m) => !m.refs);
+    const linked = marks.filter((m) => m.refs);
+    const markCard = (m: BareMark) => (
+      <div key={m.name} className="dk-remark-card" onMouseDown={keep} onClick={() => jumpTo(m.start)} title="Показать место в тексте">
+        <div dir="auto">«{m.text.slice(0, 160) || '…'}»</div>
+        <div className="dk-remark-at">{m.refs ? `комментария нет · ссылок на эти слова: ${m.refs}` : 'метка без комментария'}</div>
+        <div className="rk-acts" onClick={stop}>
+          <button title="Написать комментарий к этим словам" onClick={() => writeTo(m)}>
+            💬 Написать
+          </button>
+          <button title={m.refs ? 'Убрать метку с этих слов — ссылки на них станут пустыми' : 'Убрать метку с этих слов: текст останется, подсветка исчезнет'} onClick={() => dropMark(m)}>
+            ✕ Снять метку
+          </button>
+        </div>
+      </div>
+    );
     return (
       <div className="dk-tools dk-rail-pane">
         <div className="dk-rail-actions">
           <B wide t="💬 К выделенным словам" title="Комментарий — отдельная заметка в Базе, привязанная к этим словам" on={onWords('comment')} />
         </div>
-        {comments.length === 0 && (
+        {comments.length === 0 && marks.length === 0 && (
           <p className="dk-remark-hint muted small">
             Комментариев нет. Выделите слова в тексте и нажмите кнопку выше. Комментарий — ваша мысль об этом месте: отдельная заметка, остаётся в Базе насовсем. Нужно
             что-то исправить в самом тексте — это замечание (вкладка ✎): оно снимается, когда исправлено.
           </p>
         )}
-        {comments.map(({ ref, pos, frag }, i) => (
-          <div
-            key={`${ref.from}-${i}`}
-            className="dk-remark-card"
-            onMouseDown={keep}
-            onClick={() => (pos !== undefined ? jumpTo(pos) : kb.open({ id: ref.from }))}
-            title={pos !== undefined ? 'Показать место в тексте' : 'Открыть комментарий'}
-          >
-            {frag && (
-              <div className="dk-remark-at" dir="auto">
-                «{frag.slice(0, 120)}»
-              </div>
-            )}
-            <div dir="auto">{(kb.index.byId.get(ref.from)?.body ?? '').slice(0, 300) || 'пусто'}</div>
-            <button
-              className="dk-remark-x"
-              title="Открыть комментарий как заметку — поправить, добавить теги"
-              onClick={(e) => {
-                e.stopPropagation();
-                kb.open({ id: ref.from });
-              }}
+        {comments.map(({ ref, pos, frag }, i) => {
+          const text = kb.index.byId.get(ref.from)?.body ?? '';
+          const editing = cEdit?.id === ref.from;
+          return (
+            <div
+              key={`${ref.from}-${i}`}
+              className="dk-remark-card"
+              onMouseDown={keepText}
+              onClick={() => !editing && (pos !== undefined ? jumpTo(pos) : kb.open({ id: ref.from }))}
+              title={editing ? undefined : pos !== undefined ? 'Показать место в тексте' : 'Открыть комментарий'}
             >
-              ↗
-            </button>
-          </div>
-        ))}
+              {frag && (
+                <div className="dk-remark-at" dir="auto">
+                  «{frag.slice(0, 120)}»
+                </div>
+              )}
+              {editing ? (
+                <div className="rk-edit" onClick={stop}>
+                  <textarea
+                    autoFocus
+                    dir="auto"
+                    placeholder="Комментарий…"
+                    value={cEdit.text}
+                    onChange={(e) => setCEdit({ id: ref.from, text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        saveEdit();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCEdit(null);
+                      }
+                    }}
+                  />
+                  <div className="rk-acts">
+                    <button className="primary" disabled={!cEdit.text.trim()} onClick={saveEdit}>
+                      Сохранить
+                    </button>
+                    <button onClick={() => setCEdit(null)}>Отмена</button>
+                    <span className="muted small">Ctrl+Enter</span>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div dir="auto">{text.slice(0, 300) || 'пусто'}</div>
+                  <div className="rk-acts" onClick={stop}>
+                    <button onClick={() => setCEdit({ id: ref.from, text })}>Изменить</button>
+                    <button title="Удалить комментарий; метка со слов снимется, если на них больше ничего не ссылается" onClick={() => dropComment(ref)}>
+                      Удалить
+                    </button>
+                  </div>
+                </>
+              )}
+              <button
+                className="dk-remark-x"
+                title="Открыть комментарий как заметку — поправить, добавить теги"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  kb.open({ id: ref.from });
+                }}
+              >
+                ↗
+              </button>
+            </div>
+          );
+        })}
+        {empty.length > 0 && <div className="dk-remark-group">Метки без комментария · {empty.length}</div>}
+        {empty.map(markCard)}
+        {linked.length > 0 && <div className="dk-remark-group">На эти слова ссылаются · {linked.length}</div>}
+        {linked.map(markCard)}
       </div>
     );
   }

@@ -493,3 +493,12 @@ test('что считается абзацем из отдельных стро�
   assert.equal(linesApart(['Это было в', '1986. году, давно', 'и неправда.']), false);
   assert.equal(linesApart(['Текст', '— и дальше текст', 'ещё текст']), false);
 });
+
+test('строка с меткой на словах — всё равно строка со значком', () => {
+  // на первой строке стоит метка (к ней писали комментарий), а её жёсткий перенос потерян
+  const doc = '**Дела**  \n<span data-a="3har">• Полить цветы</span> \n• Купить <span data-a="pmjq">хлеб</span>  \n• Написать письмо  ';
+  assert.equal(linesApart(doc.split('\n')), true);
+  const out = penAt(doc, 'Купить');
+  assert.ok(out.includes('• Купить <span data-a="pmjq">хлеб</span>  \n{>>замечание<<}\n• Написать письмо  '));
+  assert.equal(parseRemarks(out)[0].anchor, '• Купить хлеб');
+});

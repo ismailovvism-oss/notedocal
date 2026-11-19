@@ -412,6 +412,40 @@ export function removeAnchor(src: string, name: string): string {
   return text;
 }
 
+/** Метка в тексте, к которой нет комментария. */
+export interface BareMark {
+  name: string;
+  /** Где начинается в тексте. */
+  start: number;
+  /** Её слова. */
+  text: string;
+  /** Сколько на неё ссылаются (ссылки, наборы). 0 — метка пустая: например, нажали
+   *  «Комментарий» и ничего не написали. */
+  refs: number;
+}
+
+/** Метки в тексте заметки, к которым нет комментария, — по порядку. `incoming` — входящие
+ *  ссылки заметки (указатель, `incoming`). Вкладка «Комментарии» окна «База» показывает их,
+ *  чтобы пустую метку было видно и её можно было снять. */
+export function marksWithoutComment(src: string, incoming: { kind: string; anchor?: string }[]): BareMark[] {
+  const by = new Map<string, { comments: number; refs: number }>();
+  for (const r of incoming) {
+    if (!r.anchor) continue;
+    const k = r.anchor.toLowerCase();
+    const x = by.get(k) ?? { comments: 0, refs: 0 };
+    if (r.kind === 'comment') x.comments++;
+    else x.refs++;
+    by.set(k, x);
+  }
+  const out: BareMark[] = [];
+  for (const [name, pieces] of findAnchors(src)) {
+    const x = by.get(name.toLowerCase());
+    if (x?.comments || !pieces.length) continue;
+    out.push({ name, start: pieces[0].start, text: pieces.map((p) => p.text).join(' … '), refs: x?.refs ?? 0 });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 /** Убрать пустые обёртки меток: слова удалили целиком, а теги остались. */
 export function dropEmptyAnchors(src: string): string {
   let prev;
