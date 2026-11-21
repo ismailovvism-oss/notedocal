@@ -1264,34 +1264,43 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
 .dk-where-path { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .dk-where .link-btn { font-size: inherit; }
 
-/* сравнение рядом (./Compare.tsx): было · вариант Claude · моё — абзацы строками, одной лентой */
+/* сравнение рядом (./Compare.tsx): «было» и сколько угодно колонок — абзацы строками, одной лентой */
 .cmp { padding-top: 6px; }
-.cmp-bar { display: flex; flex-direction: column; gap: 6px; position: sticky; top: var(--head-h, 36px); z-index: 3; background: var(--bg); padding: 6px 0 8px; }
+.cmp-bar { display: flex; flex-direction: column; gap: 6px; padding: 6px 0 8px; }
 .cmp-task { width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; padding: 6px 9px; }
 .cmp-task:focus { outline: none; border-color: var(--accent); }
 .cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.cmp-acts button { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
-.cmp-acts button:hover { border-color: var(--accent); }
+.cmp-acts button, .cmp-main { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.cmp-acts button:hover, .cmp-main:hover { border-color: var(--accent); }
 .cmp-acts button.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.cmp-acts button:disabled { opacity: 0.6; cursor: default; }
+.cmp-acts button:disabled, .cmp-main:disabled { opacity: 0.6; cursor: default; }
+.cmp-acts select { font: inherit; font-size: 12.5px; max-width: 220px; }
 .cmp-msg { margin: 4px 0; padding: 6px 10px; border-radius: 7px; background: var(--surface-2); font-size: 13px; cursor: pointer; }
 .cmp-msg.busy { background: color-mix(in srgb, var(--accent) 14%, transparent); cursor: default; }
 .cmp-msg.warn { background: color-mix(in srgb, #e8a33d 22%, transparent); cursor: default; }
-.cmp-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); padding: 6px 0; }
-.cmp-headrow { position: sticky; top: calc(var(--head-h, 36px) + 104px); z-index: 2; background: var(--bg); border-top: none; padding: 4px 0; }
-.cmp-head { font-weight: 650; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
-.cmp-head-acts { display: inline-flex; gap: 4px; margin-inline-start: auto; }
-.cmp-head-acts button { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 6px; padding: 1px 7px; font-size: 11.5px; cursor: pointer; }
-.cmp-head-acts button:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
-.cmp-cell { position: relative; min-width: 0; font-size: 0.98rem; line-height: 1.6; overflow-wrap: anywhere; }
-.cmp-cell.a, .cmp-cell.b { padding-inline-end: 30px; }
+.cmp-paste { margin: 6px 0; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
+.cmp-paste textarea { width: 100%; box-sizing: border-box; min-height: 160px; resize: vertical; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; padding: 6px 8px; }
+.cmp-row { display: grid; gap: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); padding: 6px 0; }
+/* лента колонок — своя прокрутка в обе стороны: колонок много — вбок, шапка колонок стоит наверху */
+.cmp-scroll { overflow: auto; max-height: calc(100vh - 150px); border-top: 1px solid var(--border); }
+.cmp-headrow { position: sticky; top: 0; z-index: 3; background: var(--bg); border-top: none; padding: 4px 0; box-shadow: 0 1px 0 var(--border); }
+.cmp-row > * { min-width: 0; }
+.cmp-footrow { border-top: 1px solid var(--border); padding-top: 10px; }
+.cmp-head { font-weight: 650; font-size: 13px; display: flex; gap: 6px; align-items: center; min-width: 0; padding: 2px 4px; border-radius: 6px; }
+.cmp-head.target { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.cmp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.cmp-head button { border: 1px solid transparent; background: none; color: var(--muted); border-radius: 6px; padding: 0 5px; font-size: 13px; cursor: pointer; }
+.cmp-head button:hover { color: var(--text); border-color: var(--border); }
+.cmp-star.on { color: #e8a33d; }
+.cmp-add { font-size: 16px !important; }
+.cmp-cell { position: relative; min-width: 0; font-size: 0.98rem; line-height: 1.6; overflow-wrap: anywhere; padding-inline-end: 30px; }
 .cmp-cell.b { border-inline-start: 3px solid transparent; padding-inline-start: 8px; }
 .cmp-cell.b.changed { border-inline-start-color: #e8a33d; }
 .cmp-cell.b.added { border-inline-start-color: #2e8b57; background: color-mix(in srgb, #2e8b57 6%, transparent); }
 .cmp-cell.b.removed { border-inline-start-color: var(--danger, #c0392b); }
 .cmp-html :is(p, ul, ol, blockquote, h1, h2, h3, h4) { margin: 0; }
 .cmp-html :is(p, li, h1, h2, h3, h4, blockquote) { unicode-bidi: plaintext; text-align: start; }
-.cmp-take { position: absolute; inset-inline-end: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; opacity: 0.55; }
+.cmp-take { position: absolute; inset-inline-end: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; opacity: 0.5; }
 .cmp-row:hover .cmp-take { opacity: 1; }
 .cmp-take:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
 .cmp-notes { position: absolute; inset-inline-end: 0; top: 30px; font-size: 11px; color: #c4821f; cursor: help; }

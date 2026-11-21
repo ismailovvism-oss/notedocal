@@ -1,12 +1,13 @@
-// Сравнение рядом (окно «База», src/desktop/Compare.tsx; 21.11.2026, хозяин: «хочу поручить ИИ
+// Сравнение рядом (окно «База», src/desktop/Compare.tsx; 21.11.2026). Хозяин: «хочу поручить ИИ
 // переделать статью, но видеть одновременно старый вариант и новый, и открыть пустое окно для
-// своего, который буду миксить»). Три колонки: «было» (статья как есть), вариант Claude и «моё»;
-// абзацы стоят друг против друга строками.
+// своего, который буду миксить»; потом: «гибче — сколько угодно окон с какой угодно ролью (своё
+// или для ИИ), вставить откуда угодно, терминальный Claude кладёт свой вариант в колонку».
 //
-// Здесь — без React: разрез на строки сравнения (`rowsOf`), раскладка «моего» по строкам
-// (`placeMine`), сборка итога со всем, что было в статье помимо абзацев (`joinMine`): замечания
-// автора идут за своим абзацем, сноски, на которые ссылается «моё», и общие замечания — в конец.
-// Тесты — scripts/kbcompare.test.mjs.
+// Первая колонка — статья как есть («было»), дальше сколько угодно колонок-вариантов: от Claude в
+// окне, от Claude из терминала (`zametki сравнение добавить …`, scripts/sravnenie.mjs), вставленные
+// руками, своя смесь. Абзацы всех колонок стоят строками против абзацев «было» (`layout`).
+// Здесь — без React: раскладка по строкам, перенос абзаца в колонку, сборка итога, список колонок
+// (`столбцы.json`). Тесты — scripts/kbcompare.test.mjs.
 
 import { bare, blocksOf, norm } from './blocks.ts';
 import { buildInner, generalItems, parseRemarks, writeGeneral, apply, type Remark } from './remarks.ts';
@@ -18,12 +19,17 @@ export interface Piece {
   notes: Remark[];
 }
 
-export type RowKind = 'same' | 'changed' | 'added' | 'removed' | 'only';
-/** Строка сравнения: абзац «было» (a) и абзац варианта (b) — одна и та же мысль. */
-export interface Row {
+/** Что с абзацем «было» в колонке: тот же, переписан, добавлен (новый), убран; колонка пуста — none. */
+export type CellKind = 'same' | 'changed' | 'added' | 'removed' | 'none';
+/** Строка сравнения: абзац «было» (нет — строка с абзацами, которых в «было» нет) и что с ним в колонках. */
+export interface LRow {
   a?: Piece;
-  b?: Piece;
-  kind: RowKind;
+  kinds: CellKind[];
+}
+export interface Layout {
+  rows: LRow[];
+  /** cells[колонка][строка] — текст колонки в этой строке. */
+  cells: string[][];
 }
 
 /** Абзацы текста без строк замечаний; блок общих замечаний и определения сносок — не абзацы. */
@@ -130,56 +136,54 @@ function pairGap(ga: number[], gb: number[], sim: (i: number, j: number) => numb
   return out;
 }
 
-/** Строки сравнения статьи и варианта (варианта нет — только абзацы статьи). */
-export function rowsOf(base: string, variant: string | null): Row[] {
+/** Раскладка: абзацы каждой колонки — против абзацев «было» (тот же или похожий — в его строке,
+ *  новый — отдельной строкой после того абзаца «было», за которым он идёт). */
+export function layout(base: string, texts: string[]): Layout {
   const A = piecesOf(base);
-  if (variant === null) return A.map((a) => ({ a, kind: 'only' }));
-  const B = piecesOf(variant);
-  return align(
-    A.map((x) => x.raw),
-    B.map((x) => x.raw),
-  ).map(([i, j]) => {
-    const a = i === null ? undefined : A[i];
-    const b = j === null ? undefined : B[j];
-    const kind: RowKind = a && b ? (norm(a.raw) === norm(b.raw) ? 'same' : 'changed') : a ? 'removed' : 'added';
-    return { a, b, kind };
+  const n = A.length;
+  const matched = texts.map(() => new Array<string | undefined>(n));
+  const adds = texts.map(() => Array.from({ length: n + 1 }, () => [] as string[]));
+  texts.forEach((t, k) => {
+    const P = piecesOf(t).map((p) => p.raw);
+    let slot = 0; // новый абзац встаёт перед A[slot]
+    for (const [i, j] of align(
+      A.map((x) => x.raw),
+      P,
+    )) {
+      if (i !== null) {
+        slot = i + 1;
+        if (j !== null) matched[k][i] = P[j];
+      } else if (j !== null) adds[k][slot].push(P[j]);
+    }
   });
-}
-
-/** «Моё» по строкам: каждый абзац — к строке, где тот же или похожий абзац «было» или варианта;
- *  свой, ни на что не похожий, — к строке предыдущего. */
-export function placeMine(rows: Row[], mine: string): string[] {
-  const cells = rows.map(() => [] as string[]);
-  const M = piecesOf(mine).map((x) => x.raw);
-  if (!rows.length || !M.length) return cells.map(() => '');
-  const keys = rows.map((r) => [r.a?.raw, r.b?.raw].filter((x): x is string => !!x));
-  const nKeys = keys.map((k) => k.map(norm));
-  const nM = M.map(norm);
-  const alike = similarity();
-  const pairs = align(
-    keys.map((k) => k[0] ?? ''),
-    M,
-    (i, j) => nKeys[i].includes(nM[j]),
-    (i, j) => Math.max(0, ...keys[i].map((k) => alike(k, M[j]))),
-  );
-  let last = 0;
-  for (const [i, j] of pairs) {
-    if (i !== null) last = i;
-    if (j === null) continue;
-    cells[i ?? last].push(M[j]);
+  const empty = texts.map((t) => !t.trim());
+  const rows: LRow[] = [];
+  const cells: string[][] = texts.map(() => []);
+  for (let s = 0; s <= n; s++) {
+    const h = Math.max(0, ...adds.map((x) => x[s].length));
+    for (let r = 0; r < h; r++) {
+      rows.push({ kinds: texts.map((_, k) => (adds[k][s][r] !== undefined ? 'added' : 'none')) });
+      texts.forEach((_, k) => cells[k].push(adds[k][s][r] ?? ''));
+    }
+    if (s === n) break;
+    rows.push({
+      a: A[s],
+      kinds: texts.map((_, k) => (empty[k] ? 'none' : matched[k][s] === undefined ? 'removed' : norm(matched[k][s]!) === norm(A[s].raw) ? 'same' : 'changed')),
+    });
+    texts.forEach((_, k) => cells[k].push(matched[k][s] ?? ''));
   }
-  return cells.map((c) => c.join('\n\n'));
+  return { rows, cells };
 }
 
-/** «→ в моё»: абзац этой строки (из «было» или варианта) — в ячейку «моего». Там уже стоит
- *  абзац этой строки (или похожий на него) — заменить его; своё автора не трогается, новое
- *  встаёт перед ним. */
-export function takeInto(row: Row, cell: string, raw: string): string {
+/** → «в колонку»: абзац в ячейку колонки, куда собирают. Там уже стоит абзац этой строки (тот же
+ *  или похожий на любой из `keys` — «было» и других колонок в этой строке) — заменить его; своё
+ *  автора не трогается, новое встаёт перед ним. */
+export function takeInto(keys: string[], cell: string, raw: string): string {
   const parts = cell.trim() ? cell.split(/\n[ \t]*\n/) : [];
-  const keys = [row.a?.raw, row.b?.raw].filter((x): x is string => !!x).map(norm);
+  const nk = keys.filter(Boolean).map(norm);
   const alike = similarity();
-  let hit = parts.findIndex((p) => keys.includes(norm(p)));
-  if (hit < 0) hit = parts.findIndex((p) => [row.a?.raw, row.b?.raw].some((k) => k && alike(k, p) >= SIMILAR));
+  let hit = parts.findIndex((p) => nk.includes(norm(p)));
+  if (hit < 0) hit = parts.findIndex((p) => keys.some((k) => k && alike(k, p) >= SIMILAR));
   if (hit >= 0) parts[hit] = raw;
   else parts.unshift(raw);
   return parts.join('\n\n');
@@ -191,10 +195,10 @@ const startOf = (raw: string) => {
   return t.length > 80 ? t.slice(0, 80) + '…' : t;
 };
 
-/** Итог «моего»: абзацы по строкам; замечания «было» — за своим абзацем (абзац ушёл — в общие,
- *  с началом его текста); определения сносок, на которые ссылается «моё», — в конец (из «было»
- *  или варианта); общие замечания статьи — на месте. */
-export function joinMine(rows: Row[], cells: string[], base: string, variant: string | null = null): string {
+/** Итог колонки («сделать основным»): абзацы по строкам; замечания «было» — за своим абзацем (абзац
+ *  ушёл — в общие, с началом его текста); определения сносок, на которые колонка ссылается, — в
+ *  конец (из «было» или других колонок); общие замечания статьи — на месте. */
+export function joinCol(rows: LRow[], cells: string[], base: string, others: string[] = []): string {
   const parts: string[] = [];
   const orphans: string[] = [];
   rows.forEach((r, i) => {
@@ -210,7 +214,7 @@ export function joinMine(rows: Row[], cells: string[], base: string, variant: st
   const own = new Set(parseFootnotes(text).filter((f) => f.defFrom !== undefined).map((f) => f.id));
   const want = parseFootnotes(text).filter((f) => f.refs.length && !own.has(f.id));
   const defs = new Map<string, string>();
-  for (const src of [variant, base]) {
+  for (const src of [base, ...others]) {
     if (!src) continue;
     for (const f of parseFootnotes(src)) if (f.defFrom !== undefined && !defs.has(f.id)) defs.set(f.id, src.slice(f.defFrom, f.defTo).trimEnd());
   }
@@ -238,4 +242,52 @@ export function arabicChanged(base: string, variant: string): string[] {
   const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
   const had = squash(base);
   return [...new Set((variant.match(AR_RUN) ?? []).map(squash).filter((x) => x.length >= 3 && !had.includes(x)))];
+}
+
+// --- список колонок: `.zametki/сравнение/<путь статьи без .md>/столбцы.json` ---
+
+export type Role = 'ии' | 'своё';
+export interface Column {
+  id: string;
+  name: string;
+  /** Чья: вариант ИИ (Claude в окне или в терминале) или своя (вставленная, смесь). */
+  role: Role;
+  /** Файл текста колонки в той же папке. */
+  file: string;
+  /** Когда текст поменялся (окно перечитывает колонку, если `at` новее). */
+  at: number;
+  /** Задание, по которому Claude её сделал. */
+  task?: string;
+}
+export interface Manifest {
+  columns: Column[];
+  /** Куда собирают: туда несут абзацы кнопки →. */
+  target?: string;
+}
+
+/** Папка сравнения статьи — в хранилище, с точкой: ни в дереве, ни на телефоне её нет. */
+export const compareDir = (path: string) => `.zametki/сравнение/${path.replace(/\.md$/i, '')}`;
+
+export function parseManifest(s: string | undefined | null): Manifest {
+  try {
+    const m = JSON.parse(s ?? '') as Manifest;
+    if (m && Array.isArray(m.columns)) return { columns: m.columns.filter((c) => c && c.id && c.file), target: m.target };
+  } catch {
+    /* нет или испорчен — пустой */
+  }
+  return { columns: [] };
+}
+
+/** Колонка по названию: есть — обновить (время, роль, задание), нет — завести. */
+export function upsertColumn(m: Manifest, name: string, role: Role, at: number, task?: string, makeId: () => string = () => Math.random().toString(36).slice(2, 8)): { m: Manifest; col: Column; fresh: boolean } {
+  const key = name.trim().toLowerCase();
+  const old = m.columns.find((c) => c.name.trim().toLowerCase() === key);
+  if (old) {
+    const col: Column = { ...old, role, at, ...(task !== undefined ? { task } : {}) };
+    return { m: { ...m, columns: m.columns.map((c) => (c.id === old.id ? col : c)) }, col, fresh: false };
+  }
+  let id = makeId();
+  while (m.columns.some((c) => c.id === id)) id = makeId();
+  const col: Column = { id, name: name.trim(), role, file: `${id}.md`, at, ...(task ? { task } : {}) };
+  return { m: { ...m, columns: [...m.columns, col] }, col, fresh: true };
 }
