@@ -76,6 +76,8 @@ export interface VaultChanges {
 const voiceListeners = new Set<(e: VoiceEvent) => void>();
 const commandListeners = new Set<(op: string) => void>();
 const waiting = new Map<string, (text: string) => void>();
+/** Ход долгой работы Claude (переделка по частям): «2/5». */
+const progressOf = new Map<string, (p: string) => void>();
 const uploads = new Map<string, (r: Attached) => void>();
 
 /** Что прикрепилось: готовые вложения для заметки и что не вышло. */
@@ -103,10 +105,12 @@ export function attachNative(l: QtLink) {
     if (e) for (const cb of voiceListeners) cb(e);
   });
   l.processed.connect((s) => {
-    const r = parse<{ ref: string; text: string }>(s);
+    const r = parse<{ ref: string; text?: string; progress?: string }>(s);
     if (!r) return;
-    waiting.get(r.ref)?.(r.text);
+    if (r.progress) return progressOf.get(r.ref)?.(r.progress);
+    waiting.get(r.ref)?.(r.text ?? '');
     waiting.delete(r.ref);
+    progressOf.delete(r.ref);
   });
   l.attached.connect((s) => {
     const r = parse<Attached & { ref: string }>(s);
@@ -347,6 +351,16 @@ export const native = {
       const ref = `p${++num}`;
       waiting.set(ref, resolve);
       link.process(JSON.stringify({ ref, kind, text, ...opts }));
+    }),
+  /** Сравнение рядом: Claude переделывает статью по заданию автора (длинную — по частям,
+   *  `onProgress('2/5')`). Пустая строка — не вышло (или окно старое, без переделки). */
+  rework: (text: string, task: string, onProgress?: (p: string) => void) =>
+    new Promise<string>((resolve) => {
+      if (!link) return resolve('');
+      const ref = `r${++num}`;
+      waiting.set(ref, resolve);
+      if (onProgress) progressOf.set(ref, onProgress);
+      link.process(JSON.stringify({ ref, kind: 'rework', text, task }));
     }),
   /** 📎 — окно спросит файлы обычным диалогом и положит их в хранилище. */
   attach: () =>

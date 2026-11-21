@@ -1263,3 +1263,40 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
 .dk-where { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-top: 4px; }
 .dk-where-path { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .dk-where .link-btn { font-size: inherit; }
+
+/* сравнение рядом (./Compare.tsx): было · вариант Claude · моё — абзацы строками, одной лентой */
+.cmp { padding-top: 6px; }
+.cmp-bar { display: flex; flex-direction: column; gap: 6px; position: sticky; top: var(--head-h, 36px); z-index: 3; background: var(--bg); padding: 6px 0 8px; }
+.cmp-task { width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; padding: 6px 9px; }
+.cmp-task:focus { outline: none; border-color: var(--accent); }
+.cmp-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cmp-acts button { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.cmp-acts button:hover { border-color: var(--accent); }
+.cmp-acts button.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cmp-acts button:disabled { opacity: 0.6; cursor: default; }
+.cmp-msg { margin: 4px 0; padding: 6px 10px; border-radius: 7px; background: var(--surface-2); font-size: 13px; cursor: pointer; }
+.cmp-msg.busy { background: color-mix(in srgb, var(--accent) 14%, transparent); cursor: default; }
+.cmp-msg.warn { background: color-mix(in srgb, #e8a33d 22%, transparent); cursor: default; }
+.cmp-row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); padding: 6px 0; }
+.cmp-headrow { position: sticky; top: calc(var(--head-h, 36px) + 104px); z-index: 2; background: var(--bg); border-top: none; padding: 4px 0; }
+.cmp-head { font-weight: 650; font-size: 13px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.cmp-head-acts { display: inline-flex; gap: 4px; margin-inline-start: auto; }
+.cmp-head-acts button { border: 1px solid var(--border); background: var(--surface); color: var(--muted); border-radius: 6px; padding: 1px 7px; font-size: 11.5px; cursor: pointer; }
+.cmp-head-acts button:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
+.cmp-cell { position: relative; min-width: 0; font-size: 0.98rem; line-height: 1.6; overflow-wrap: anywhere; }
+.cmp-cell.a, .cmp-cell.b { padding-inline-end: 30px; }
+.cmp-cell.b { border-inline-start: 3px solid transparent; padding-inline-start: 8px; }
+.cmp-cell.b.changed { border-inline-start-color: #e8a33d; }
+.cmp-cell.b.added { border-inline-start-color: #2e8b57; background: color-mix(in srgb, #2e8b57 6%, transparent); }
+.cmp-cell.b.removed { border-inline-start-color: var(--danger, #c0392b); }
+.cmp-html :is(p, ul, ol, blockquote, h1, h2, h3, h4) { margin: 0; }
+.cmp-html :is(p, li, h1, h2, h3, h4, blockquote) { unicode-bidi: plaintext; text-align: start; }
+.cmp-take { position: absolute; inset-inline-end: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; opacity: 0.55; }
+.cmp-row:hover .cmp-take { opacity: 1; }
+.cmp-take:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
+.cmp-notes { position: absolute; inset-inline-end: 0; top: 30px; font-size: 11px; color: #c4821f; cursor: help; }
+.cmp-none { padding: 2px 0; }
+.cmp-mine { width: 100%; box-sizing: border-box; resize: none; overflow: hidden; border: 1px dashed color-mix(in srgb, var(--border) 80%, transparent); border-radius: 6px; background: transparent; color: var(--text); font: inherit; line-height: 1.6; padding: 2px 6px; min-height: 28px; }
+.cmp-mine:focus { outline: none; border-style: solid; border-color: var(--accent); background: var(--surface); }
+.cmp-mine:not(:placeholder-shown) { border-color: transparent; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.cmp-mine:not(:placeholder-shown):focus { border-color: var(--accent); }

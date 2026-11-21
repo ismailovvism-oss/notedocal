@@ -206,7 +206,7 @@ export interface BlocksDiff {
   removed: { raw: string; before: number }[];
 }
 
-const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+export const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 const words = (s: string) => norm(s).toLowerCase().split(' ');
 /** Насколько два абзаца — один и тот же, переписанный (0…1): доля общих слов. */
 function alike(a: string, b: string): number {

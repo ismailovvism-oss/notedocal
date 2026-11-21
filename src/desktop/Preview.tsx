@@ -20,7 +20,7 @@ import { RemarkCard } from './RemarkCard';
 const AR = '؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿';
 const AR_RUN = new RegExp(`[${AR}](?:[${AR} \\t.,:;!?«»()\\-]*[${AR}])?`, 'g');
 /** Арабские куски — в `<span class="ar">`: свой шрифт и кегль (как в правке). */
-const arabicRuns = (html: string) =>
+export const arabicRuns = (html: string) =>
   html.replace(/>([^<]+)</g, (_, t: string) => '>' + t.replace(AR_RUN, (s) => `<span class="ar${AR_SIGN.test(s) ? ' ar-sign' : ''}">${s}</span>`) + '<');
 
 /** Текст сноски — одной строкой разметки (без обёртки абзаца). */

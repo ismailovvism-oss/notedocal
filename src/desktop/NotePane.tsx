@@ -30,6 +30,7 @@ import { onFlush } from './flush';
 import { dropEmptyRemarks, generalItems, parseRemarks, phraseOf, remarksText, removeRemark, writeGeneral, type Change, type Remark } from '../lib/kb/remarks';
 import { Preview } from './Preview';
 import { RemarkCard } from './RemarkCard';
+import { Compare } from './Compare';
 import { claudeChanges, shiftUnit, type BlocksDiff } from '../lib/kb/blocks';
 import { splitFrontmatter } from '../lib/kb/markdownFile';
 import { addFootnote, editFootnote, parseFootnotes, removeFootnote, type Footnote } from '../lib/kb/footnotes';
@@ -155,6 +156,9 @@ export function NotePane({
   // вид: только правка, правка и просмотр рядом, только чтение; колонки можно поменять местами,
   // границу между ними — тянуть (двойной щелчок — поровну)
   const [view, setView] = useLocalStorage<'edit' | 'both' | 'read'>('dk.view', 'edit');
+  // сравнение рядом: было · вариант Claude · моё (./Compare.tsx) — только у файла хранилища
+  const [comparing, setComparing] = useState(false);
+  useEffect(() => setComparing(false), [note.id]);
   const [swap, setSwap] = useLocalStorage<boolean>('dk.swap', false);
   const [ratio, setRatio] = useLocalStorage<number>('dk.ratio', 0.5);
   const work = useRef<HTMLDivElement>(null);
@@ -560,7 +564,7 @@ export function NotePane({
 
   return (
     <div
-      className={`dk-note ${dropping ? 'dk-dropping' : ''} ${view === 'both' ? 'wide' : ''}`}
+      className={`dk-note ${dropping ? 'dk-dropping' : ''} ${view === 'both' || comparing ? 'wide' : ''} ${comparing ? 'cmp-on' : ''}`}
       dir="auto"
       onDragOverCapture={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
@@ -667,11 +671,28 @@ export function NotePane({
               📖
             </button>
           </div>
-          {view === 'both' && (
+          {view === 'both' && !comparing && (
             <button className="dk-icon" title="Поменять колонки местами" onClick={() => setSwap(!swap)}>
               ⇄
             </button>
           )}
+          <button
+            className={`dk-icon ${comparing ? 'on' : ''}`}
+            disabled={!note.id.startsWith('v:')}
+            title={
+              note.id.startsWith('v:')
+                ? comparing
+                  ? 'Закрыть сравнение — вернуться к статье'
+                  : 'Сравнение рядом: статья, вариант Claude по вашему заданию и «моё» — абзацы друг против друга'
+                : 'Сравнение рядом — для заметок-файлов хранилища'
+            }
+            onClick={() => {
+              if (!comparing) save(body);
+              setComparing(!comparing);
+            }}
+          >
+            ⫴
+          </button>
           <button
             className={`dk-icon ${hem ? 'on hem' : ''}`}
             title={hem ? 'Режим Хемингуэя включён: стирать нельзя. Нажмите, чтобы выключить' : 'Режим Хемингуэя: стирать написанное нельзя — пиши вперёд, правь потом'}
@@ -962,10 +983,24 @@ export function NotePane({
           </button>
         </div>
       )}
+      {comparing && note.vault?.path && (
+        <Compare
+          path={note.vault.path}
+          base={body}
+          index={kb.index}
+          noteId={note.id}
+          locked={locked}
+          onMakeMain={(text) => {
+            if (timer.current) clearTimeout(timer.current);
+            setBody(text);
+            save(text);
+          }}
+          onClose={() => setComparing(false)}
+        />
+      )}
       <div
         className={`dk-work ${view} ${swap ? 'swap' : ''}`}
-        ref={work}
-        style={view === 'both' ? ({ '--dk-ratio': String(ratio) } as React.CSSProperties) : undefined}
+        style={comparing ? { display: 'none' } : view === 'both' ? ({ '--dk-ratio': String(ratio) } as React.CSSProperties) : undefined}
       >
       {/* значки ✎ справа от текста — полоса редактора (src/lib/kb/remarkGutter.ts) */}
       <div className="dk-edit-col" ref={edCol} onContextMenu={textMenu}>
