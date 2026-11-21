@@ -19,7 +19,7 @@ import { searchNotes } from '../lib/kb/search';
 import { SERVICE_FOLDERS, folderTitles, scopeOf, type ScopeWhy } from '../lib/kb/scope';
 import { TYPE_BADGE } from '../lib/noteTypes';
 import { TagTree } from '../components/Facets';
-import { FolderTree } from './Tree';
+import { FolderTree, topPicked, type Picked } from './Tree';
 import { CommentComposer, LinkPicker, SetPicker } from '../components/KbDialogs';
 import { PropsView } from '../components/Props';
 import { NotePane, type PaneFocus } from './NotePane';
@@ -189,6 +189,8 @@ function Desktop() {
     [phone.mirror, isService],
   );
   const [open, setOpen] = useLocalStorage<string[]>('dk.open', []);
+  // выбранные в дереве (Ctrl+щелчок, Shift+щелчок): id → папка, где пункт показан
+  const [treeSel, setTreeSel] = useState<Map<string, string | null>>(new Map());
 
   // Отбор по тегам — во вкладке «Теги» справа; отобранное — слева вместо дерева
   const cards = useMemo(() => tagCards(live), [live]);
@@ -475,7 +477,7 @@ function Desktop() {
   function parentOf(id: string): string | null {
     return treeRelations.find((r) => !r.deleted && r.type === 'child' && r.to === id)?.from ?? null;
   }
-  function move(id: string, from: string | null, to: string | null) {
+  function move(id: string, from: string | null, to: string | null): Promise<void> | void {
     if (from === to) return;
     // куда в хранилище: в папку, в корень или под заметку (её папка дочерних)
     const intoVault = to === null || to.startsWith('d:') || to.startsWith('v:');
@@ -487,17 +489,16 @@ function Desktop() {
     if (inVault(id)) {
       if (intoVault) {
         if (to === id) return;
-        void vault.move(id, to ? dirFor(to) : '').catch(fail);
         if (to) setOpenFolder(to);
+        return vault.move(id, to ? dirFor(to) : '').then(() => {}, fail);
       } else setVaultErr(phone.mirror ? 'Заметка уже и на телефоне: там те же папки, что здесь' : 'Из хранилища на телефон — отметкой 📱 в шапке заметки или в меню папки, не перетаскиванием');
       return;
     }
     // облачную — в хранилище (в папку или под заметку): забрать (и оставить на телефоне)
     if (to !== null && (to.startsWith('d:') || to.startsWith('v:'))) {
       const dir = dirFor(to);
-      void takeToVault([id], () => dir, true);
       if (to.startsWith('v:')) setOpenFolder(to);
-      return;
+      return takeToVault([id], () => dir, true);
     }
     if (from === CLOUD) from = null;
     if (to === CLOUD) to = null;
@@ -838,6 +839,67 @@ function Desktop() {
     ];
     menu({ ...at, preventDefault() {}, stopPropagation() {} } as unknown as MouseEvent, items);
   }
+  /** Связи дерева: что в чём лежит (для «вложенное едет с родителем»). */
+  const treeKids = useMemo(() => {
+    const kids = new Map<string, string[]>();
+    for (const r of treeRelations) if (!r.deleted && r.type === 'child') kids.set(r.from, [...(kids.get(r.from) ?? []), r.to]);
+    return kids;
+  }, [treeRelations]);
+  /** Выбранные в дереве, которые ещё есть, — без лежащих внутри другого выбранного. */
+  const picked = (): Picked[] =>
+    topPicked(
+      [...treeSel].filter(([id]) => index.byId.has(id)).map(([id, from]) => ({ id, from })),
+      treeKids,
+    );
+  /** Переложить несколько — по очереди: файлы хранилища переезжают один за другим. */
+  async function moveMany(items: Picked[], to: string | null) {
+    setTreeSel(new Map());
+    for (const x of items) await move(x.id, x.from, to);
+  }
+  /** Куда переложить выбранные: папки хранилища (если среди выбранных есть файлы) или облачные. */
+  function moveManyMenu(at: { clientX: number; clientY: number }, items: Picked[]) {
+    const onDisk = items.some((x) => inVault(x.id) || isExt(x.id));
+    const ids = new Set(items.map((x) => x.id));
+    const list = live
+      .filter((n) => n.type === 'folder' && !ids.has(n.id) && n.id !== EXTDIR && (showAll || !isService(n.id)))
+      .filter((n) => (onDisk ? n.id.startsWith('d:') : !n.id.startsWith('d:')))
+      .map((n) => ({ id: n.id, path: [...(folders.get(n.id) ?? [])].reverse().concat(n.title).join(' / ') }))
+      .sort((a, b) => a.path.localeCompare(b.path, 'ru'));
+    const items2: MenuItem[] = [
+      { label: onDisk ? 'В корень хранилища' : 'В корень (без папки)', icon: '⤒', run: () => void moveMany(items, null) },
+      'sep',
+      ...list.map((f) => ({ label: f.path, icon: '📁', run: () => void moveMany(items, f.id) })),
+    ];
+    menu({ ...at, preventDefault() {}, stopPropagation() {} } as unknown as MouseEvent, items2);
+  }
+  /** Удалить выбранные: один вопрос на всё. */
+  async function removeMany(items: Picked[]) {
+    const disk = items.some((x) => inVault(x.id));
+    if (!confirm(`Удалить выбранные (${items.length})?${disk ? ' Файлы и папки хранилища — в корзину (.trash).' : ''}`)) return;
+    setTreeSel(new Map());
+    for (const { id } of items) {
+      const n = index.byId.get(id);
+      if (!n) continue;
+      if (isExt(id)) ext.forget(id);
+      else if (n.type === 'folder' && !inVault(id)) {
+        // облачная папка: заметки из неё не удаляются — окажутся выше
+        for (const r of relations) if (!r.deleted && r.type === 'child' && r.from === id) relActions.remove(r.id);
+        actions.remove(id);
+      } else if (n.type === 'folder') store.remove(id);
+      else await removeNote(id, true);
+    }
+  }
+  /** Меню выбранных (правая кнопка по одному из них или «что сделать» у полосы). */
+  function selMenu(e: React.MouseEvent) {
+    const items = picked();
+    const at = { clientX: e.clientX, clientY: e.clientY };
+    menu(e, [
+      { label: `Переложить в папку… (${items.length})`, icon: '↪', run: () => setTimeout(() => moveManyMenu(at, items), 0), disabled: !items.length },
+      { label: `Удалить (${items.length})`, icon: '🗑', danger: true, run: () => void removeMany(items), disabled: !items.length },
+      'sep',
+      { label: 'Снять выбор', icon: '✕', keys: 'Esc', run: () => setTreeSel(new Map()) },
+    ]);
+  }
   /** «Сделать дочерней к…»: соседи по папке (там же, где заметка) — выбрать родителя. */
   function childMenu(at: { clientX: number; clientY: number }, id: string, from: string | null) {
     const here = from
@@ -859,6 +921,9 @@ function Desktop() {
   }
   function treeMenu(e: React.MouseEvent, node: { id: string; folder: boolean; parent: string | null } | null) {
     const at = { clientX: e.clientX, clientY: e.clientY };
+    // правая кнопка по одному из выбранных — меню на всех; по другому пункту — выбор снимается
+    if (node && treeSel.size > 1 && treeSel.has(node.id)) return selMenu(e);
+    if (treeSel.size) setTreeSel(new Map());
     if (!node) {
       return menu(e, [
         { label: 'Новая заметка', icon: '✎', keys: 'Ctrl+N', run: () => createNote() },
@@ -894,7 +959,7 @@ function Desktop() {
     if (isExt(n.id)) {
       return menu(e, [
         { label: 'Открыть', icon: '📄', run: () => go({ id: n.id }) },
-        { label: 'Открыть в новой вкладке', icon: '⧉', keys: 'Ctrl+щелчок', run: () => go({ id: n.id }, true) },
+        { label: 'Открыть в новой вкладке', icon: '⧉', keys: 'средняя кнопка', run: () => go({ id: n.id }, true) },
         'sep',
         { label: 'Переложить в хранилище', icon: '⬇', run: () => void extToVault(n.id, ''), disabled: !vault.info },
         { label: 'Переложить в папку хранилища…', icon: '↪', run: () => setTimeout(() => moveMenu(at, n.id, node.parent), 0), disabled: !vault.info },
@@ -998,7 +1063,7 @@ function Desktop() {
       : [];
     menu(e, [
       { label: 'Открыть', icon: '📄', run: () => go({ id: n.id }) },
-      { label: 'Открыть в новой вкладке', icon: '⧉', keys: 'Ctrl+щелчок', run: () => go({ id: n.id }, true) },
+      { label: 'Открыть в новой вкладке', icon: '⧉', keys: 'средняя кнопка', run: () => go({ id: n.id }, true) },
       ...family,
       'sep',
       ...common,
@@ -1199,6 +1264,10 @@ function Desktop() {
           open={open}
           setOpen={setOpen}
           onTreeMenu={treeMenu}
+          treeSel={treeSel}
+          setTreeSel={setTreeSel}
+          onMoveMany={(items, to) => void moveMany(items, to)}
+          onSelMenu={selMenu}
         />
 
         <main className="dk-main">
@@ -1466,6 +1535,10 @@ function Sidebar({
   open,
   setOpen,
   onTreeMenu,
+  treeSel,
+  setTreeSel,
+  onMoveMany,
+  onSelMenu,
   vault,
   onOpenFiles,
   vaultErr,
@@ -1512,6 +1585,10 @@ function Sidebar({
   open: string[];
   setOpen: React.Dispatch<React.SetStateAction<string[]>>;
   onTreeMenu: (e: React.MouseEvent, node: { id: string; folder: boolean; parent: string | null } | null) => void;
+  treeSel: Map<string, string | null>;
+  setTreeSel: (next: Map<string, string | null>) => void;
+  onMoveMany: (items: Picked[], to: string | null) => void;
+  onSelMenu: (e: React.MouseEvent) => void;
 }) {
   const kb = useKb()!;
   const [q, setQ] = useState('');
@@ -1672,6 +1749,10 @@ function Sidebar({
           open={open}
           setOpen={setOpen}
           onMenu={onTreeMenu}
+          selected={treeSel}
+          onSelect={setTreeSel}
+          onMoveMany={onMoveMany}
+          onSelMenu={onSelMenu}
         />
       )}
       <div className="dk-scope small">

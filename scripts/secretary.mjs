@@ -1661,7 +1661,32 @@ async function notesBridge(db, uid, bucket) {
     baseSince = null;
   };
   const changed = (snap) => snap.docChanges().filter((c) => c.type !== 'removed').map((c) => c.doc.data());
-  const fail = (err) => say({ event: 'error', message: String(err?.message ?? err) });
+  // Подписка после ошибки мертва — мост выходит, окно запускает его заново (hranilishche.py,
+  // через 30 с), а «База» подписывается снова с того же места. Раньше мост оставался жить без
+  // подписки, и окно молча переставало видеть правки с телефона.
+  const restart = (why) => {
+    process.stderr.write(`${why} — мост перезапускается\n`);
+    setTimeout(() => process.exit(3), 200);
+  };
+  const fail = (err) => {
+    say({ event: 'error', message: String(err?.message ?? err) });
+    restart(`подписка оборвалась: ${err?.message ?? err}`);
+  };
+  // Подписка может и замереть без всякой ошибки (сон компьютера, обрыв сети): 21.11.2026 окно
+  // трое суток не получало правок с телефона, хотя мост был жив. Раз в 2 минуты сверяем самое
+  // свежее изменение в базе с тем, что пришло подпиской; отстаёт две проверки подряд — заново.
+  let behind = 0;
+  setInterval(async () => {
+    if (!notes) return;
+    try {
+      const top = (await db.collection(`users/${uid}/notes`).orderBy('updatedAt', 'desc').limit(1).get()).docs[0];
+      if (top && (notes.get(top.id)?.updatedAt ?? -1) < (top.data().updatedAt ?? 0)) {
+        if (++behind >= 2) restart('подписка на облако замерла');
+      } else behind = 0;
+    } catch {
+      // сети нет — проверим в следующий раз
+    }
+  }, 2 * 60_000).unref();
   db.collection(`users/${uid}/notes`).onSnapshot((snap) => {
     const first = notes === null;
     notes = new Map(snap.docs.map((d) => [d.id, d.data()]));

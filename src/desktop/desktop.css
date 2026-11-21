@@ -417,6 +417,11 @@
 .dk-node:hover { background: var(--surface-2); }
 .dk-node.on { background: var(--accent-soft); }
 .dk-node.drop { background: var(--accent-soft); outline: 1px solid var(--accent); }
+/* выбрано несколько (Ctrl+щелчок, Shift+щелчок) */
+.dk-node.sel { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.dk-tree-sel { position: sticky; top: 0; z-index: 2; display: flex; gap: 8px; align-items: baseline; padding: 4px 6px; margin-bottom: 4px; border-radius: 6px; background: var(--accent-soft); font-size: 12.5px; }
+.dk-tree-sel span { flex: 1; white-space: nowrap; }
+.dk-tree-sel button { white-space: nowrap; }
 .dk-caret { width: 14px; flex: none; color: var(--muted); font-size: 11px; text-align: center; }
 .dk-caret-btn { cursor: pointer; border-radius: 4px; }
 .dk-caret-btn:hover { color: var(--text, inherit); background: color-mix(in srgb, currentColor 12%, transparent); }
