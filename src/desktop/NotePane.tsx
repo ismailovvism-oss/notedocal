@@ -492,10 +492,30 @@ export function NotePane({
   function textMenu(e: React.MouseEvent) {
     const h = editor.current;
     if (!h) return;
+    // орфография: слово под мышью с ошибкой — сверху варианты и «в свой словарь» (ответ окна — мс)
+    const word = !h.selected() && !locked ? h.wordAt(e.clientX, e.clientY) : null;
+    if (word && native.available() && /[а-яё]/i.test(word.text)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const at = { clientX: e.clientX, clientY: e.clientY, target: e.target, preventDefault() {}, stopPropagation() {} } as unknown as React.MouseEvent;
+      void native.spell(word.text).then((r) => textMenuItems(at, r.ok ? null : { ...word, suggest: r.suggest ?? [] }));
+      return;
+    }
+    textMenuItems(e, null);
+  }
+
+  function textMenuItems(e: React.MouseEvent, wrong: { from: number; to: number; text: string; suggest: string[] } | null) {
+    const h = editor.current;
+    if (!h) return;
     const sel = h.selected();
     const link = (e.target as HTMLElement).closest<HTMLElement>('.kb-link');
     const words = (a: Parameters<typeof h.run>[0]) => () => h.run(a);
     const items: MenuItem[] = [];
+    if (wrong) {
+      for (const s of wrong.suggest.slice(0, 6)) items.push({ label: s, icon: '✓', run: () => h.apply({ from: wrong.from, to: wrong.to, insert: s }, wrong.from + s.length) });
+      if (!wrong.suggest.length) items.push({ label: 'Вариантов нет', icon: '·', disabled: true, run: () => {} });
+      items.push({ label: `Добавить «${wrong.text}» в свой словарь`, icon: '📖', run: () => (native.spellAdd(wrong.text), setMsg(`«${wrong.text}» — в своём словаре; подчёркивание сойдёт после перезапуска программы`)) }, 'sep');
+    }
     if (link) {
       const { target, anchor, heading } = link.dataset;
       items.push({ label: 'Открыть ссылку', icon: '↗', run: () => kb.open(target ? { name: target, anchor, heading } : { id: note.id, anchor, heading }) }, 'sep');

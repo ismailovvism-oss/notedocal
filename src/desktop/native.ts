@@ -50,6 +50,9 @@ export interface QtLink {
   voice: (s: string) => void;
   process: (s: string) => void;
   mics: (cb: (s: string) => void) => void;
+  /** Орфография (orfo.py); в окне со старой программой их нет. */
+  spell?: (word: string, cb: (s: string) => void) => void;
+  spellAdd?: (word: string, cb: (s: string) => void) => void;
   ready: (cb: (ok: boolean) => void) => void;
 }
 
@@ -338,6 +341,15 @@ export const native = {
   available: () => !!link,
   voice: (cmd: { op: 'start'; id: string; lang: string; mic: string } | { op: 'mic'; mic: string } | { op: 'pause' | 'resume' | 'stop' }) =>
     link?.voice(JSON.stringify(cmd)),
+  /** Орфография слова: ok — верно (или словаря нет), иначе варианты. Окно молчит 400 мс — «верно». */
+  spell: (word: string) =>
+    new Promise<{ ok: boolean; suggest?: string[] }>((resolve) => {
+      if (!link?.spell) return resolve({ ok: true });
+      const t = setTimeout(() => resolve({ ok: true }), 400);
+      link.spell(word, (s) => (clearTimeout(t), resolve(parse<{ ok: boolean; suggest?: string[] }>(s) ?? { ok: true })));
+    }),
+  /** Слово — в свой словарь (~/.config/zametki/словарь.txt); окно пересоберёт словарь. */
+  spellAdd: (word: string) => link?.spellAdd?.(word, () => {}),
   /** Микрофоны системы (спрашивает окно у PipeWire каждый раз: BOYA могли подключить). */
   mics: () =>
     new Promise<Mics>((resolve) => {

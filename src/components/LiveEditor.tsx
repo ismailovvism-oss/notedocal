@@ -216,6 +216,9 @@ export default function LiveEditor({
           autocompletion({ override: [wikiCompletion(kbRef), tagCompletion(kbRef)], icons: false }),
           EditorView.lineWrapping,
           EditorView.perLineTextDirection.of(true),
+          // орфография (21.11.2026): подчёркивает сам браузер — в окне «База» словарём окна
+          // (~/projects/apps/zametki/orfo.py), на телефоне — словарём телефона
+          EditorView.contentAttributes.of({ spellcheck: 'true', lang: 'ru' }),
           // окно «База»: над текстом висят закреплённые полосы (шапка заметки, поиск) —
           // прокручивая к курсору, оставляем под них место, иначе строка уходит под полосу
           EditorView.scrollMargins.of((v) => {
@@ -368,6 +371,11 @@ export default function LiveEditor({
           const at = doc.indexOf(find);
           if (at < 0) return null;
           return { before: doc.slice(Math.max(0, at - 1), at), after: doc.slice(at + find.length, at + find.length + 1) };
+        },
+        wordAt: (x, y) => {
+          const pos = view.posAtCoords({ x, y });
+          const w = pos == null ? null : view.state.wordAt(pos);
+          return w ? { from: w.from, to: w.to, text: view.state.sliceDoc(w.from, w.to) } : null;
         },
         posAtDOM: (el) => {
           try {
