@@ -392,6 +392,7 @@ export default function LiveEditor({
           view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) });
           view.focus();
         },
+        reveal: (pos) => view.dispatch({ effects: EditorView.scrollIntoView(Math.min(pos, view.state.doc.length), { y: 'center' }) }),
         text: () => view.state.doc.toString(),
       };
     }

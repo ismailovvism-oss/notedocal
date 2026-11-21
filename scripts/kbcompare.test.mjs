@@ -1,7 +1,7 @@
 // Тесты сравнения рядом: «было», вариант Claude, «моё». npm test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arabicChanged, joinCol, layout, parseManifest, plainForClaude, takeInto, upsertColumn } from '../src/lib/kb/compare.ts';
+import { arabicChanged, asMain, bestMatch, parseManifest, piecesOf, plainForClaude, similarity, spansOf, upsertColumn } from '../src/lib/kb/compare.ts';
 import { parseRemarks } from '../src/lib/kb/remarks.ts';
 
 const AR = 'إِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ';
@@ -36,52 +36,44 @@ ${AR}
 [^1]: Бухари, 1.
 `;
 
-const MIX = `# Заголовок\n\nПервый абзац о доводе, переписанный и усиленный.\n\n${AR}\n\nМой собственный абзац, ни на что не похожий.\n\nТретий абзац: вывод статьи[^1].`;
+// переработан кардинально: сокращён, переставлен, слит, один абзац убран
+const REWORK = `# Заголовок
 
-test('раскладка: колонки против «было» — тот же, переписан, добавлен, убран; пустая колонка', () => {
-  const { rows, cells } = layout(BASE, [VARIANT, MIX, '']);
-  const a = (r) => (r.a?.raw ?? '').slice(0, 12);
-  assert.deepEqual(
-    rows.map((r, i) => [a(r), r.kinds.join(','), cells[0][i].slice(0, 12), cells[1][i].slice(0, 12)]),
-    [
-      ['# Заголовок', 'same,same,none', '# Заголовок', '# Заголовок'],
-      ['Первый абзац', 'changed,changed,none', 'Первый абзац', 'Первый абзац'],
-      [AR.slice(0, 12), 'same,same,none', AR.slice(0, 12), AR.slice(0, 12)],
-      ['', 'added,added,none', 'Новый абзац ', 'Мой собствен'],
-      ['Третий абзац', 'same,same,none', 'Третий абзац', 'Третий абзац'],
-      ['Лишний абзац', 'removed,removed,none', '', ''],
-    ],
-  );
-  assert.deepEqual(rows[1].a.notes.map((n) => n.text), ['Довод слабый']);
-  assert.ok(cells[2].every((c) => c === ''));
-  // без колонок — только «было»
-  assert.equal(layout(BASE, []).rows.length, 5);
+Третий абзац: вывод статьи[^1] — теперь в начале.
+
+${AR}
+
+Первый абзац о доводе, переписанный и усиленный.
+
+Совсем новый абзац от Claude.
+`;
+
+test('похожий абзац — где бы он ни стоял: переставлен, переписан, нет такого', () => {
+  const others = piecesOf(REWORK).map((p) => p.raw);
+  const base = piecesOf(BASE).map((p) => p.raw);
+  assert.equal(others[bestMatch(base[1], others)], 'Первый абзац о доводе, переписанный и усиленный.'); // переехал вниз и переписан
+  assert.equal(others[bestMatch(base[3], others)], 'Третий абзац: вывод статьи[^1] — теперь в начале.'); // переехал наверх
+  assert.equal(others[bestMatch(base[2], others)], AR); // арабский — тот же
+  assert.equal(bestMatch(base[4], others), -1); // «лишний» убран — похожего нет
+  assert.equal(bestMatch('Совсем другие слова здесь', base), -1);
+  // места абзацев — для окна правки
+  const sp = spansOf(BASE);
+  assert.equal(BASE.slice(sp[1].from, sp[1].from + 12), 'Первый абзац');
+  assert.equal(sp.length, 5);
 });
 
-test('→ в колонку: заменяет абзац этой строки, своё автора не трогает', () => {
-  const { rows, cells } = layout(BASE, [VARIANT, MIX]);
-  // ключи строки — «было» и другие колонки (не та, куда собирают)
-  const keys = (i) => [rows[i].a?.raw ?? '', ...cells.filter((_, k) => k !== 1).map((c) => c[i])];
-  // в строке добавленных: у Claude — свой, у меня — свой; абзац Claude встаёт перед моим
-  assert.equal(takeInto(keys(3), cells[1][3], cells[0][3]), 'Новый абзац от Claude про совсем другое.\n\nМой собственный абзац, ни на что не похожий.');
-  // у переписанного: «было» вместо варианта — замена на месте
-  assert.equal(takeInto(keys(1), cells[1][1], rows[1].a.raw), 'Первый абзац о доводе и его слабости.');
-  assert.equal(takeInto(keys(1), '', cells[0][1]), cells[0][1]);
-});
-
-test('итог колонки: замечание — за своим абзацем, у убранного — в общие; сноски и общие на месте; арабский цел', () => {
-  const { rows, cells } = layout(BASE, [VARIANT, MIX]);
-  const out = joinCol(rows, cells[1], BASE, [VARIANT]);
-  assert.ok(out.startsWith('# Заголовок\n\nПервый абзац о доводе, переписанный и усиленный.\n\n{>>Довод слабый<<}\n\n' + AR + '\n\nМой собственный абзац, ни на что не похожий.\n\nТретий абзац: вывод статьи[^1].\n\n[^1]: Бухари, 1.'));
-  assert.deepEqual(parseRemarks(out).filter((r) => r.kind === 'gen').map((r) => r.text), ['Общее про порядок.']);
-  // замечание к абзацу, которого в колонке нет, — в общие, с началом его текста
+test('сделать основным: замечание едет за своим абзацем туда, куда он переехал; у убранного — в общие', () => {
   const base2 = BASE.replace('Лишний абзац, который Claude уберёт совсем.', 'Лишний абзац, который Claude уберёт совсем.\n\n{>>К лишнему<<}');
-  const l2 = layout(base2, [MIX]);
-  const g2 = parseRemarks(joinCol(l2.rows, l2.cells[0], base2)).filter((r) => r.kind === 'gen');
-  assert.deepEqual(g2.map((r) => [r.text, r.gone]), [['Общее про порядок.', undefined], ['К лишнему', 'Лишний абзац, который Claude уберёт совсем.']]);
-  // определение сноски — из другой колонки, если в «было» его нет
-  const l3 = layout('Абзац.', ['Абзац со сноской[^2].\n\n[^2]: Муслим, 5.']);
-  assert.equal(joinCol(l3.rows, l3.cells[0], 'Абзац.', ['Абзац со сноской[^2].\n\n[^2]: Муслим, 5.']), 'Абзац со сноской[^2].\n\n[^2]: Муслим, 5.\n');
+  const out = asMain(base2, REWORK, []);
+  assert.ok(out.startsWith('# Заголовок\n\nТретий абзац: вывод статьи[^1] — теперь в начале.\n\n' + AR + '\n\nПервый абзац о доводе, переписанный и усиленный.\n\n{>>Довод слабый<<}\n\nСовсем новый абзац от Claude.'));
+  // сноска: ссылка есть, определения в варианте нет — из «было»
+  assert.ok(out.includes('\n\n[^1]: Бухари, 1.'));
+  const gen = parseRemarks(out).filter((r) => r.kind === 'gen');
+  assert.deepEqual(gen.map((r) => [r.text, r.gone]), [['Общее про порядок.', undefined], ['К лишнему', 'Лишний абзац, который Claude уберёт совсем.']]);
+  assert.ok(out.includes(AR));
+  // свои замечания и определения сносок в тексте окна — остаются
+  const own = asMain('Абзац.', 'Абзац со сноской[^2].\n\n{>>моё замечание<<}\n\n[^2]: Муслим, 5.');
+  assert.equal(own, 'Абзац со сноской[^2].\n\n{>>моё замечание<<}\n\n[^2]: Муслим, 5.\n');
 });
 
 test('текст для Claude — без замечаний, со сносками; изменённый арабский заметен', () => {
@@ -105,14 +97,12 @@ test('список колонок: завести, обновить по наз�
   assert.deepEqual(parseManifest(JSON.stringify(r.m)).columns.length, 2);
 });
 
-test('большая статья в три колонки раскладывается быстро', () => {
+test('похожий абзац в большой статье ищется быстро', () => {
   const words = (k) => Array.from({ length: 40 }, (_, i) => `слово${(k * 7 + i) % 300}`).join(' ');
-  const base = Array.from({ length: 700 }, (_, k) => `Абзац ${k}: ${words(k)}.`).join('\n\n');
-  const v1 = Array.from({ length: 650 }, (_, k) => `Переписано ${k}: ${words(k + 1)} и ещё.`).join('\n\n');
+  const base = Array.from({ length: 700 }, (_, k) => `Абзац ${k}: ${words(k)}.`);
+  const other = Array.from({ length: 650 }, (_, k) => `Переписано ${k}: ${words(k + 1)} и ещё.`).reverse();
+  const sim = similarity();
   const t0 = Date.now();
-  const { rows, cells } = layout(base, [v1, base, '']);
-  assert.ok(Date.now() - t0 < 3000, `долго: ${Date.now() - t0} мс`);
-  assert.equal(rows.filter((r) => r.a).length, 700);
-  assert.equal(cells[0].filter(Boolean).length, 650);
-  assert.equal(cells[1].filter(Boolean).length, 700);
+  for (let i = 0; i < 50; i++) bestMatch(base[i * 10], other, sim);
+  assert.ok(Date.now() - t0 < 1500, `долго: ${Date.now() - t0} мс`);
 });

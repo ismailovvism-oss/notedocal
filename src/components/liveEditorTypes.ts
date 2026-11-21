@@ -44,6 +44,8 @@ export interface LiveEditorHandle {
   findClear: () => void;
   /** Курсор на место и показать его. */
   goto: (pos: number) => void;
+  /** Показать место (прокрутить к нему), курсор не трогая. */
+  reveal: (pos: number) => void;
   /** Текст сейчас (с несохранённым). */
   text: () => string;
 }

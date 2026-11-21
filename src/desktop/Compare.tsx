@@ -1,55 +1,47 @@
-// Сравнение рядом (21.11.2026): первая колонка — статья как есть («было»), дальше сколько угодно
-// колонок-вариантов с ролью «ИИ» (читаются) или «своё» (правятся прямо в колонке). Абзацы всех
-// колонок стоят строками против абзацев «было» и листаются вместе (src/lib/kb/compare.ts, layout).
+// Окна рядом (21.11.2026): первое окно — статья как есть («было»), дальше сколько угодно окон с
+// ролью 🤖 «вариант ИИ» (читается) или ✍ «своё» (тот же редактор, что у заметки). Каждое окно —
+// целый текст со своей прокруткой: вариант может быть переработан как угодно — сокращён,
+// переставлен, слит, — раскладки по строкам нет. Щёлкнули абзац (или стоит курсор) — в других
+// окнах подсвечивается самый похожий абзац, где бы он ни стоял, и окно к нему прокручивается
+// (src/lib/kb/compare.ts, bestMatch).
 //
-// Откуда колонка: Claude в окне по заданию (из «было» или из любой колонки — переработать ещё
-// раз), Claude из терминала (`zametki сравнение добавить …` — окно замечает за несколько секунд),
-// вставить текст целиком (готовое исправление Claude из чата, из почты — откуда угодно), из файла,
-// пустая, копия. Кнопка → у абзаца несёт его в колонку «★ собираю сюда»; «✓ Сделать основным» —
-// колонка становится текстом статьи, прежний текст уходит в архив.
+// Откуда окно: Claude в окне по заданию (из «было» или из любого окна — переработать ещё раз),
+// Claude из терминала (`zametki сравнение добавить …` — окно появляется за несколько секунд),
+// вставить текст целиком (готовое исправление из чата — откуда угодно), из файла, пустое, копия.
+// → у абзаца (или «→ в моё» у выделенного) вставляет его в окно ★ у курсора; «✓ Сделать
+// основным» — окно становится текстом статьи, замечания автора едут за своими абзацами (asMain).
 //
 // Где лежит: `.zametki/сравнение/<путь статьи без .md>/` в хранилище — `столбцы.json`, по файлу на
-// колонку, `архив/`. Папка с точкой: ни в дереве, ни на телефоне её нет.
+// окно, `архив/`. Папка с точкой: ни в дереве, ни на телефоне её нет.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import LiveEditor from '../components/LiveEditor';
+import type { LiveEditorHandle } from '../components/liveEditorTypes';
 import { renderMarkdown } from '../lib/markdown';
 import type { KbIndex } from '../lib/kb/index';
 import {
   arabicChanged,
+  asMain,
+  bestMatch,
   compareDir,
-  joinCol,
-  layout,
   parseManifest,
   piecesOf,
   plainForClaude,
-  takeInto,
+  similarity,
+  spansOf,
   upsertColumn,
-  type CellKind,
   type Column,
-  type Layout,
   type Manifest,
+  type Piece,
   type Role,
 } from '../lib/kb/compare';
-import { useLocalStorage } from '../lib/storage';
 import { extApi, native, vaultApi } from './native';
 import { arabicRuns } from './Preview';
 import { useMenu } from './Menu';
 
-const KIND: Record<CellKind, string> = { same: 'как в «было»', changed: 'переписан', added: 'новый абзац', removed: 'этого абзаца здесь нет', none: '' };
 const POLL = 3000;
 const FRONT = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
-
-/** Ячейка своей колонки: высота — по тексту, без своей прокрутки. */
-const Cell = memo(function Cell({ value, onChange, hint }: { value: string; onChange: (v: string) => void; hint?: string }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight + 2}px`;
-  }, [value]);
-  return <textarea ref={ref} className="cmp-mine" dir="auto" value={value} placeholder={hint} onChange={(e) => onChange(e.target.value)} rows={1} />;
-});
+const BASE = '';
 
 /** Метка времени для архива: «2026-11-21 17-40-05». */
 function stamp() {
@@ -58,8 +50,101 @@ function stamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 const safe = (s: string) => s.replace(/[\\/:*?"<>|]/g, ' ').trim();
-const joined = (cells: string[]) => cells.filter((c) => c.trim()).join('\n\n');
 const none = () => ({}) as Record<string, string>;
+
+/** Окно для чтения («было», вариант ИИ): абзацы, → у каждого, «→ в моё» у выделенного. */
+function ReadWin({
+  id,
+  pieces,
+  html,
+  hot,
+  mark,
+  canTake,
+  onTake,
+  onPick,
+}: {
+  id: string;
+  pieces: Piece[];
+  html: (raw: string) => string;
+  /** Абзац, по которому щёлкнули здесь. */
+  hot: number;
+  /** Похожий на щёлкнутый в другом окне — подсветить и показать. */
+  mark: number;
+  canTake: boolean;
+  /** block — абзацы целиком (вставить отдельным абзацем), иначе — слова у курсора. */
+  onTake: (text: string, block: boolean) => void;
+  onPick: (i: number) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [sel, setSel] = useState<{ text: string; top: number; block: boolean } | null>(null);
+  useEffect(() => {
+    const el = box.current?.querySelector<HTMLElement>(`[data-i="${mark}"]`);
+    if (el && box.current) box.current.scrollTo({ top: el.offsetTop - box.current.clientHeight / 3, behavior: 'smooth' });
+  }, [mark]);
+  /** Выделили в этом окне — кнопка «→ в моё»: внутри одного абзаца — выделенные слова, через
+   *  абзацы или абзац целиком — абзацы как есть (с разметкой). */
+  const onUp = () => {
+    const s = window.getSelection();
+    const b = box.current;
+    if (!s || s.isCollapsed || !b || !b.contains(s.anchorNode) || !b.contains(s.focusNode)) return setSel(null);
+    const blockOf = (n: Node | null) => (n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>('[data-i]');
+    const a = blockOf(s.anchorNode);
+    const z = blockOf(s.focusNode);
+    if (!a || !z) return setSel(null);
+    const [i, j] = [Number(a.dataset.i), Number(z.dataset.i)].sort((x, y) => x - y);
+    const words = s.toString().trim();
+    const whole = i !== j || words.replace(/\s+/g, ' ') === (a.innerText ?? '').trim().replace(/\s+/g, ' ');
+    const text = whole
+      ? pieces
+          .slice(i, j + 1)
+          .map((p) => p.raw)
+          .join('\n\n')
+      : words;
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    setSel({ text, block: whole, top: r.bottom - b.getBoundingClientRect().top + b.scrollTop + 4 });
+  };
+  return (
+    <div className="cmp-body" ref={box} onMouseUp={onUp} data-win={id}>
+      {pieces.map((p, i) => (
+        <div key={i} data-i={i} className={`cmp-blk ${i === hot ? 'hot' : ''} ${i === mark ? 'match' : ''}`} onClick={() => onPick(i)}>
+          <div className="cmp-html md" dir="auto" dangerouslySetInnerHTML={{ __html: html(p.raw) }} />
+          {p.notes.length > 0 && (
+            <span className="cmp-notes" title={p.notes.map((n) => n.text).join('\n')}>
+              ✎ {p.notes.length}
+            </span>
+          )}
+          {canTake && (
+            <button
+              className="cmp-take"
+              title="Этот абзац — в окно ★, к курсору"
+              onClick={(e) => {
+                e.stopPropagation();
+                onTake(p.raw, true);
+              }}
+            >
+              →
+            </button>
+          )}
+        </div>
+      ))}
+      {!pieces.length && <div className="muted small cmp-empty">пусто</div>}
+      {sel && canTake && (
+        <button
+          className="cmp-selbtn"
+          style={{ top: sel.top }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onTake(sel.text, sel.block);
+            setSel(null);
+            window.getSelection()?.removeAllRanges();
+          }}
+        >
+          → в моё
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function Compare({
   path,
@@ -72,7 +157,7 @@ export function Compare({
 }: {
   /** Путь статьи в хранилище. */
   path: string;
-  /** Текст статьи сейчас (без шапки) — колонка «было». */
+  /** Текст статьи сейчас (без шапки) — окно «было». */
   base: string;
   index: KbIndex;
   noteId: string;
@@ -85,34 +170,30 @@ export function Compare({
   const LIST = `${dir}/столбцы.json`;
   const menu = useMenu();
   const [man, setMan] = useState<Manifest | null>(null);
-  const [lay, setLay] = useState<Layout | null>(null);
+  // тексты окон: у своих — как сейчас в редакторе
+  const [texts, setTexts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [task, setTask] = useState('');
-  const [from, setFrom] = useState(''); // что переделывать: '' — «было», иначе id колонки
+  const [from, setFrom] = useState(BASE); // что переделывать: «было» или id окна
   const [paste, setPaste] = useState<{ col: string | null; text: string } | null>(null);
-  const [onlyDiff, setOnlyDiff] = useLocalStorage<boolean>('dk.cmp.onlyDiff', false);
-  // список колонок, как он сейчас в файле: по нему видно, что поменялось снаружи
+  // абзац, на котором остановились: в каком окне и его текст
+  const [focus, setFocus] = useState<{ win: string; raw: string; i: number } | null>(null);
   const seenList = useRef('');
   const manRef = useRef<Manifest | null>(null);
   manRef.current = man;
-  const layRef = useRef<Layout | null>(null);
-  layRef.current = lay;
-  const baseRef = useRef(base);
+  const textsRef = useRef(texts);
+  textsRef.current = texts;
   const dirty = useRef(new Set<string>());
+  const editors = useRef(new Map<string, React.MutableRefObject<LiveEditorHandle | null>>());
+  const handleOf = (id: string) => {
+    let h = editors.current.get(id);
+    if (!h) editors.current.set(id, (h = { current: null }));
+    return h;
+  };
+  // где курсор в своих окнах (чтобы вставлять туда, где остановились)
+  const cursors = useRef(new Map<string, number>());
 
-  /** Текст колонки сейчас — из её ячеек. */
-  const textOf = (id: string) => {
-    const k = manRef.current?.columns.findIndex((c) => c.id === id) ?? -1;
-    return k >= 0 && layRef.current ? joined(layRef.current.cells[k] ?? []) : '';
-  };
-  /** Разложить заново: тексты колонок — нынешние, кроме новых из `fresh`. */
-  const relayout = (m: Manifest, fresh: Record<string, string> = {}) => {
-    const l = layLayout(baseRef.current, m, fresh);
-    layRef.current = l;
-    setLay(l);
-  };
-  const layLayout = (b: string, m: Manifest, fresh: Record<string, string>) => layout(b, m.columns.map((c) => fresh[c.id] ?? textOf(c.id)));
   const writeList = async (m: Manifest) => {
     const raw = JSON.stringify(m, null, 1);
     seenList.current = raw;
@@ -121,7 +202,7 @@ export function Compare({
     await vaultApi.write(LIST, raw);
   };
 
-  // открыть: список колонок и их тексты
+  // открыть: список окон и их тексты
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -132,23 +213,14 @@ export function Compare({
       seenList.current = raw;
       manRef.current = m;
       setMan(m);
-      const l = layout(baseRef.current, m.columns.map((c) => files[`${dir}/${c.file}`] ?? ''));
-      layRef.current = l;
-      setLay(l);
+      setTexts(Object.fromEntries(m.columns.map((c) => [c.id, files[`${dir}/${c.file}`] ?? ''])));
     })();
     return () => {
       alive = false;
     };
   }, [LIST, dir]);
-  // статья поменялась («сделать основным») — разложить против нового «было»
-  useEffect(() => {
-    if (baseRef.current === base) return;
-    baseRef.current = base;
-    if (manRef.current) relayout(manRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base]);
 
-  // колонку положили снаружи (Claude из терминала) — подхватить
+  // окно положили снаружи (Claude из терминала) — подхватить
   useEffect(() => {
     const t = setInterval(async () => {
       const m0 = manRef.current;
@@ -159,19 +231,14 @@ export function Compare({
       const m = parseManifest(raw);
       const changed = m.columns.filter((c) => !m0.columns.some((o) => o.id === c.id && o.at >= c.at));
       const files = changed.length ? await vaultApi.read(changed.map((c) => `${dir}/${c.file}`)).catch(none) : {};
-      // тексты прежних колонок — по прежнему списку, пока он ещё в силе
-      const fresh: Record<string, string> = Object.fromEntries(m0.columns.map((c) => [c.id, textOf(c.id)]));
-      for (const c of changed) {
-        fresh[c.id] = files[`${dir}/${c.file}`] ?? '';
-        dirty.current.delete(c.id);
-      }
       manRef.current = m;
       setMan(m);
-      relayout(m, fresh);
-      if (changed.length) setMsg(`Пришло со стороны: ${changed.map((c) => `«${c.name}»`).join(', ')}`);
+      if (!changed.length) return;
+      for (const c of changed) dirty.current.delete(c.id);
+      setTexts((x) => ({ ...x, ...Object.fromEntries(changed.map((c) => [c.id, files[`${dir}/${c.file}`] ?? ''])) }));
+      setMsg(`Пришло со стороны: ${changed.map((c) => `«${c.name}»`).join(', ')}`);
     }, POLL);
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [LIST, dir]);
 
   // своё — в файл через секунду после правки и при закрытии
@@ -183,31 +250,24 @@ export function Compare({
     const now = Date.now();
     for (const id of ids) {
       const c = m.columns.find((x) => x.id === id);
-      if (c) await vaultApi.write(`${dir}/${c.file}`, textOf(id)).catch((e) => setMsg(`«${c.name}» не сохранилась: ${(e as Error).message}`));
+      if (c) await vaultApi.write(`${dir}/${c.file}`, textsRef.current[id] ?? '').catch((e) => setMsg(`«${c.name}» не сохранилось: ${(e as Error).message}`));
     }
     await writeList({ ...m, columns: m.columns.map((c) => (ids.includes(c.id) ? { ...c, at: now } : c)) }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dir]);
-  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!dirty.current.size) return;
     const t = setTimeout(() => void saveDirty(), 900);
     return () => clearTimeout(t);
-  }, [tick, saveDirty]);
+  }, [texts, saveDirty]);
   useEffect(() => () => void saveDirty(), [saveDirty]);
-
-  const setCell = (k: number, i: number, v: string) => {
-    const m = manRef.current;
-    const l = layRef.current;
-    if (!m || !l) return;
-    dirty.current.add(m.columns[k].id);
-    const next = { ...l, cells: l.cells.map((col, x) => (x === k ? col.map((c, y) => (y === i ? v : c)) : col)) };
-    layRef.current = next;
-    setLay(next);
-    setTick((x) => x + 1);
+  const edit = (id: string, v: string) => {
+    if ((textsRef.current[id] ?? '') === v) return;
+    dirty.current.add(id);
+    setTexts((x) => ({ ...x, [id]: v }));
   };
 
-  /** Новая колонка с текстом (или заменить текст колонки `id`). */
+  /** Новое окно с текстом (или заменить текст окна `id`). */
   async function putColumn(name: string, role: Role, text: string, opts: { task?: string; id?: string; target?: boolean } = {}) {
     const m = manRef.current ?? { columns: [] };
     const old = opts.id ? m.columns.find((c) => c.id === opts.id) : undefined;
@@ -218,7 +278,6 @@ export function Compare({
       await vaultApi.move(`${dir}/${old.file}`, `${dir}/архив/${stamp()} ${safe(old.name)}.md`).catch(() => {});
       next = { ...m, columns: m.columns.map((c) => (c.id === old.id ? col : c)) };
     } else {
-      // название занято — с номером
       let nm = name;
       for (let i = 2; m.columns.some((c) => c.name.toLowerCase() === nm.toLowerCase()); i++) nm = `${name} ${i}`;
       const r = upsertColumn(m, nm, role, Date.now(), opts.task);
@@ -229,26 +288,22 @@ export function Compare({
     try {
       await vaultApi.write(`${dir}/${col.file}`, text);
     } catch (e) {
-      setMsg(`Колонка не записалась: ${(e as Error).message}`);
+      setMsg(`Окно не записалось: ${(e as Error).message}`);
       return null;
     }
     dirty.current.delete(col.id);
-    // разложить до записи списка: textOf видит прежние колонки по прежнему списку
-    const l = layLayout(baseRef.current, next, { [col.id]: text });
+    setTexts((x) => ({ ...x, [col.id]: text }));
     await writeList(next);
-    layRef.current = l;
-    setLay(l);
     return col;
   }
   async function dropColumn(c: Column) {
-    if (!confirm(`Убрать колонку «${c.name}»? Её текст останется в архиве рядом со статьёй.`)) return;
+    if (!confirm(`Убрать окно «${c.name}»? Его текст останется в архиве рядом со статьёй.`)) return;
     const m = manRef.current!;
-    const keep = Object.fromEntries(m.columns.filter((x) => x.id !== c.id).map((x) => [x.id, textOf(x.id)]));
+    await saveDirty();
     await vaultApi.move(`${dir}/${c.file}`, `${dir}/архив/${stamp()} ${safe(c.name)}.md`).catch(() => {});
-    const next = { ...m, columns: m.columns.filter((x) => x.id !== c.id), target: m.target === c.id ? undefined : m.target };
     dirty.current.delete(c.id);
-    await writeList(next);
-    relayout(next, keep);
+    editors.current.delete(c.id);
+    await writeList({ ...m, columns: m.columns.filter((x) => x.id !== c.id), target: m.target === c.id ? undefined : m.target });
   }
   async function patchColumn(c: Column, patch: Partial<Column>) {
     const m = manRef.current!;
@@ -259,32 +314,36 @@ export function Compare({
       .map((p) => p.raw)
       .join('\n\n');
 
-  /** Куда несёт →: отмеченная ★ колонка, иначе первая своя, иначе — завести «моё». */
-  async function targetIndex(): Promise<number> {
+  /** → и «→ в моё»: текст — в окно ★ у курсора (отдельным абзацем, если это абзацы). Окна ★ нет —
+   *  первое своё; своего нет — заводится «моё». */
+  async function take(text: string, block: boolean) {
     const m = manRef.current!;
-    let k = m.columns.findIndex((c) => c.id === m.target);
-    if (k < 0) k = m.columns.findIndex((c) => c.role === 'своё');
-    if (k >= 0) {
-      if (m.target !== m.columns[k].id) await writeList({ ...m, target: m.columns[k].id });
-      return k;
+    let c = m.columns.find((x) => x.id === m.target && x.role === 'своё') ?? m.columns.find((x) => x.role === 'своё');
+    if (!c) {
+      await putColumn('моё', 'своё', text + '\n', { target: true });
+      return;
     }
-    const col = await putColumn('моё', 'своё', '', { target: true });
-    return col ? manRef.current!.columns.findIndex((c) => c.id === col.id) : -1;
-  }
-  async function take(i: number, raw: string, fromK: number | null) {
-    const k = await targetIndex();
-    const l = layRef.current!;
-    if (k < 0 || fromK === k) return;
-    const keys = [l.rows[i]?.a?.raw ?? '', ...l.cells.filter((_, x) => x !== k).map((c) => c[i] ?? '')];
-    setCell(k, i, takeInto(keys, l.cells[k]?.[i] ?? '', raw));
+    if (m.target !== c.id) await writeList({ ...m, target: c.id });
+    const h = editors.current.get(c.id)?.current;
+    const cur = textsRef.current[c.id] ?? '';
+    const at = Math.min(cursors.current.get(c.id) ?? cur.length, cur.length);
+    const before = cur.slice(0, at);
+    const after = cur.slice(at);
+    // абзацы — отдельным абзацем; слова — в строку, через пробел
+    const pre = !block ? (before && !/\s$/.test(before) ? ' ' : '') : !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const post = !block ? (after && !/^[\s.,;:!?»)]/.test(after) ? ' ' : '') : !after || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+    const insert = pre + text + post;
+    if (h) h.apply({ from: at, to: at, insert }, at + insert.length - post.length);
+    else edit(c.id, before + insert + after);
+    cursors.current.set(c.id, at + insert.length - post.length);
   }
 
   async function ask() {
     const t = task.trim();
     if (!t) return setMsg('Напишите, что сделать: «упрости для подростка», «сократи вдвое», «перепиши слогом классиков»…');
     const src = from ? manRef.current?.columns.find((c) => c.id === from) : undefined;
-    const text = src ? textOf(src.id) : plainForClaude(base);
-    if (!text.trim()) return setMsg(`Колонка «${src?.name}» пуста — Claude нечего переделывать`);
+    const text = src ? (textsRef.current[src.id] ?? '') : plainForClaude(base);
+    if (!text.trim()) return setMsg(`Окно «${src?.name}» пусто — Claude нечего переделывать`);
     const what = src ? `«${src.name}»` : 'статью';
     setMsg('');
     setBusy(`Claude переделывает ${what}…`);
@@ -295,15 +354,15 @@ export function Compare({
     await putColumn(`Claude: ${words.slice(0, 4).join(' ')}${words.length > 4 ? '…' : ''}`, 'ии', res, { task: src ? `${t} (из «${src.name}»)` : t });
   }
 
-  async function makeMain(c: Column, k: number) {
-    const l = layRef.current!;
-    if (!l.cells[k].some((x) => x.trim())) return setMsg(`«${c.name}» пуста.`);
+  async function makeMain(c: Column) {
+    const text0 = textsRef.current[c.id] ?? '';
+    if (!text0.trim()) return setMsg(`«${c.name}» пусто.`);
     if (locked) return setMsg('Claude сейчас правит эту статью (вычитка) — подождите, пока закончит.');
-    const others = manRef.current!.columns.filter((x) => x.id !== c.id).map((x) => textOf(x.id));
-    const text = joinCol(l.rows, l.cells[k], base, others);
+    const others = manRef.current!.columns.filter((x) => x.id !== c.id).map((x) => textsRef.current[x.id] ?? '');
+    const text = asMain(base, text0, others);
     const ar = arabicChanged(base, text);
-    const arNote = ar.length ? `\n\n⚠ Арабский текст в ней не такой, как в статье, в ${ar.length} ${ar.length === 1 ? 'месте' : 'местах'}:\n${ar.slice(0, 5).join('\n')}${ar.length > 5 ? '\n…' : ''}` : '';
-    if (!confirm(`Сделать «${c.name}» текстом статьи?\n\nПрежний текст сохранится в архиве рядом со статьёй. Замечания автора останутся при своих абзацах, сноски и общие замечания — на месте.${arNote}`)) return;
+    const arNote = ar.length ? `\n\n⚠ Арабский текст в нём не такой, как в статье, в ${ar.length} ${ar.length === 1 ? 'месте' : 'местах'}:\n${ar.slice(0, 5).join('\n')}${ar.length > 5 ? '\n…' : ''}` : '';
+    if (!confirm(`Сделать «${c.name}» текстом статьи?\n\nПрежний текст сохранится в архиве рядом со статьёй. Замечания автора поедут за своими абзацами (нет похожего абзаца — в общие), сноски и общие замечания — на месте.${arNote}`)) return;
     try {
       await saveDirty();
       await vaultApi.write(`${dir}/архив/${stamp()} было.md`, base);
@@ -321,13 +380,13 @@ export function Compare({
     try {
       const r = await extApi.read(f.path);
       const name = f.path.split('/').pop()!.replace(/\.md$/i, '');
-      await putColumn(col?.name ?? name, col?.role ?? 'своё', r.text.replace(FRONT, ''), { id: col?.id });
+      await putColumn(col?.name ?? name, col?.role ?? 'ии', r.text.replace(FRONT, ''), { id: col?.id });
     } catch (e) {
       setMsg(`Не прочиталось: ${(e as Error).message}`);
     }
   }
   const rename = (c: Column) => {
-    const nm = prompt('Название колонки', c.name)?.trim();
+    const nm = prompt('Название окна', c.name)?.trim();
     if (nm && nm !== c.name) void patchColumn(c, { name: nm });
   };
   const toTask = () => document.querySelector<HTMLTextAreaElement>('.cmp-task')?.focus();
@@ -336,24 +395,24 @@ export function Compare({
     menu(e, [
       { label: 'Вставить текст целиком… (готовое исправление — откуда угодно)', icon: '📋', run: () => setPaste({ col: null, text: '' }) },
       { label: 'Из файла…', icon: '📂', run: () => void fromFile(null) },
-      { label: 'Пустая — собирать своё', icon: '✍', run: () => void putColumn('моё', 'своё', '', { target: true }) },
+      { label: 'Пустое — собирать своё', icon: '✍', run: () => void putColumn('моё', 'своё', '', { target: true }) },
       { label: 'Копия «было» — править своё', icon: '⧉', run: () => void putColumn('моё', 'своё', baseText(), { target: true }) },
       'sep',
       { label: 'Попросить Claude… (задание — сверху)', icon: '✨', run: toTask },
     ]);
   }
-  function colMenu(e: React.MouseEvent, c: Column, k: number) {
+  function colMenu(e: React.MouseEvent, c: Column) {
     menu(e, [
       { label: 'Переименовать…', icon: '✏️', run: () => rename(c) },
       {
-        label: c.role === 'ии' ? 'Сделать своей — править прямо в колонке' : 'Пометить вариантом ИИ — только читать',
+        label: c.role === 'ии' ? 'Сделать своим — править в окне' : 'Пометить вариантом ИИ — только читать',
         icon: c.role === 'ии' ? '✍' : '🤖',
         run: () => void patchColumn(c, { role: c.role === 'ии' ? 'своё' : 'ии' }),
       },
-      { label: 'Собирать сюда (кнопки → несут абзацы в эту колонку)', icon: '★', run: () => void writeList({ ...manRef.current!, target: c.id }) },
+      { label: 'Собирать сюда (→ и «→ в моё» вставляют в это окно)', icon: '★', disabled: c.role !== 'своё', run: () => void writeList({ ...manRef.current!, target: c.id }) },
       'sep',
       {
-        label: 'Переработать её с Claude… (задание — сверху)',
+        label: 'Переработать его с Claude… (задание — сверху)',
         icon: '✨',
         run: () => {
           setFrom(c.id);
@@ -362,42 +421,81 @@ export function Compare({
       },
       { label: 'Заменить текстом целиком…', icon: '📋', run: () => setPaste({ col: c.id, text: '' }) },
       { label: 'Заменить из файла…', icon: '📂', run: () => void fromFile(c) },
-      { label: 'Копия колонки', icon: '⧉', run: () => void putColumn(`${c.name} — копия`, 'своё', textOf(c.id)) },
-      { label: 'Разложить заново по абзацам', icon: '↻', run: () => relayout(manRef.current!) },
+      { label: 'Копия — своим окном', icon: '⧉', run: () => void putColumn(`${c.name} — копия`, 'своё', textsRef.current[c.id] ?? '', { target: true }) },
       'sep',
-      { label: 'Сделать основным — текстом статьи', icon: '✓', run: () => void makeMain(c, k) },
-      { label: 'Убрать колонку', icon: '🗑', danger: true, run: () => void dropColumn(c) },
+      { label: 'Сделать основным — текстом статьи', icon: '✓', run: () => void makeMain(c) },
+      { label: 'Убрать окно', icon: '🗑', danger: true, run: () => void dropColumn(c) },
     ]);
   }
 
   // отрисованные абзацы запоминаются по тексту
   const cache = useRef(new Map<string, string>());
-  const html = (raw: string) => {
-    let h = cache.current.get(raw);
-    if (h === undefined) {
-      // номер сноски — значком, как в просмотре
-      h = arabicRuns(renderMarkdown(raw.replace(/\[\^([^\]\s]+)\](?!:)/g, '<sup class="kb-fn">$1</sup>'), { index, noteId }));
-      if (cache.current.size > 3000) cache.current.clear();
-      cache.current.set(raw, h);
-    }
-    return h;
-  };
-  // арабский в колонке ИИ, которого нет больше нигде — ни в статье, ни в других колонках: Claude мог
-  // его изменить (или это новая цитата) — сверить. Есть ещё где-то буква в букву — значит, перенесён верно
-  const arabic = useMemo(() => {
-    if (!man || !lay) return [] as { name: string; list: string[] }[];
-    const texts = man.columns.map((_, k) => joined(lay.cells[k] ?? []));
-    return man.columns
-      .map((c, k) => (c.role === 'ии' ? { name: c.name, list: arabicChanged([base, ...texts.filter((_, x) => x !== k)].join('\n\n'), texts[k]) } : null))
-      .filter((x): x is { name: string; list: string[] } => !!x && x.list.length > 0);
-  }, [man, lay, base]);
+  const html = useCallback(
+    (raw: string) => {
+      let h = cache.current.get(raw);
+      if (h === undefined) {
+        // номер сноски — значком, как в просмотре
+        h = arabicRuns(renderMarkdown(raw.replace(/\[\^([^\]\s]+)\](?!:)/g, '<sup class="kb-fn">$1</sup>'), { index, noteId }));
+        if (cache.current.size > 3000) cache.current.clear();
+        cache.current.set(raw, h);
+      }
+      return h;
+    },
+    [index, noteId],
+  );
 
-  if (!man || !lay) return <div className="cmp muted">Открываю сравнение…</div>;
+  // абзацы окон для чтения и похожий на тот, где остановились
+  const basePieces = useMemo(() => piecesOf(base), [base]);
+  const pieces = useMemo(() => Object.fromEntries((man?.columns ?? []).filter((c) => c.role === 'ии').map((c) => [c.id, piecesOf(texts[c.id] ?? '')])), [man, texts]);
+  const sim = useMemo(() => similarity(), []);
+  const matches = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (!focus || !man) return out;
+    if (focus.win !== BASE) out[BASE] = bestMatch(focus.raw, basePieces.map((p) => p.raw), sim);
+    for (const c of man.columns) {
+      if (c.id === focus.win) continue;
+      if (c.role === 'ии') out[c.id] = bestMatch(focus.raw, (pieces[c.id] ?? []).map((p) => p.raw), sim);
+      else {
+        const sp = spansOf(textsRef.current[c.id] ?? '');
+        const j = bestMatch(focus.raw, sp.map((x) => x.raw), sim);
+        out[c.id] = j >= 0 ? sp[j].from : -1;
+      }
+    }
+    return out;
+    // свои окна пересчитываются, только когда меняется абзац, на котором остановились
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, man, basePieces, pieces, sim]);
+  // своё окно — прокрутить к похожему абзацу, курсор не трогая
+  useEffect(() => {
+    for (const c of man?.columns ?? []) if (c.role === 'своё' && (matches[c.id] ?? -1) >= 0) editors.current.get(c.id)?.current?.reveal(matches[c.id]);
+  }, [matches, man]);
+  /** Курсор в своём окне встал в абзац — показать похожие в других окнах. */
+  const cursorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onCursor = (id: string, pos: number) => {
+    cursors.current.set(id, pos);
+    clearTimeout(cursorTimer.current);
+    cursorTimer.current = setTimeout(() => {
+      const sp = spansOf(textsRef.current[id] ?? '');
+      let i = -1;
+      for (let k = 0; k < sp.length && sp[k].from <= pos; k++) i = k;
+      if (i < 0) return;
+      setFocus((f) => (f && f.win === id && f.i === i && f.raw === sp[i].raw ? f : { win: id, raw: sp[i].raw, i }));
+    }, 250);
+  };
+
+  // арабский в окне ИИ, которого нет больше нигде — ни в статье, ни в других окнах: Claude мог
+  // его изменить (или это новая цитата) — сверить
+  const arabic = useMemo(() => {
+    if (!man) return [] as { name: string; list: string[] }[];
+    const all = man.columns.map((c) => texts[c.id] ?? '');
+    return man.columns
+      .map((c, k) => (c.role === 'ии' ? { name: c.name, list: arabicChanged([base, ...all.filter((_, x) => x !== k)].join('\n\n'), all[k]) } : null))
+      .filter((x): x is { name: string; list: string[] } => !!x && x.list.length > 0);
+  }, [man, texts, base]);
+
+  if (!man) return <div className="cmp muted">Открываю сравнение…</div>;
   const cols = man.columns;
-  const tk = cols.findIndex((c) => c.id === man.target);
-  const grid = { gridTemplateColumns: `repeat(${cols.length + 1}, minmax(240px, 1fr)) 34px` };
-  const shown = lay.rows.map((r, i) => [r, i] as const).filter(([r]) => !onlyDiff || !cols.length || r.kinds.some((x) => x !== 'same' && x !== 'none'));
-  const first = shown[0]?.[1];
+  const target = cols.find((c) => c.id === man.target && c.role === 'своё') ?? cols.find((c) => c.role === 'своё');
 
   return (
     <div className="cmp">
@@ -407,7 +505,7 @@ export function Compare({
           dir="auto"
           rows={2}
           value={task}
-          placeholder="Задание Claude: «упрости для подростка», «сократи вдвое», «перепиши живее, доводы оставь»… Результат — новой колонкой"
+          placeholder="Задание Claude: «упрости для подростка», «сократи вдвое», «перепиши живее, доводы оставь»… Результат — новым окном"
           onChange={(e) => setTask(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -420,7 +518,7 @@ export function Compare({
           <label className="small">
             переделать{' '}
             <select value={from} onChange={(e) => setFrom(e.target.value)}>
-              <option value="">«было»</option>
+              <option value={BASE}>«было»</option>
               {cols.map((c) => (
                 <option key={c.id} value={c.id}>
                   «{c.name}»
@@ -429,16 +527,13 @@ export function Compare({
             </select>
           </label>
           <button className="btn-primary" disabled={!!busy} onClick={() => void ask()} title="Claude в этом окне (claude -p, по подписке, как терминальный). Ctrl+Enter">
-            ✨ Claude → новая колонка
+            ✨ Claude → новое окно
           </button>
-          <button onClick={addMenu} title="Вставить готовый текст, из файла, пустая, копия «было»">
-            ＋ колонка ▾
+          <button onClick={addMenu} title="Вставить готовый текст, из файла, пустое, копия «было»">
+            ＋ окно ▾
           </button>
-          <label className="small" title="Скрыть абзацы, которые во всех колонках как в «было»">
-            <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> только разница
-          </label>
           <span className="dk-spacer" />
-          <button onClick={onClose} title="Вернуться к статье. Колонки останутся до следующего раза">
+          <button onClick={onClose} title="Вернуться к статье. Окна останутся до следующего раза">
             ✕ Закрыть
           </button>
         </div>
@@ -457,8 +552,8 @@ export function Compare({
       {paste && (
         <div className="cmp-paste">
           <div className="small">
-            {paste.col ? `Заменить «${cols.find((c) => c.id === paste.col)?.name}» этим текстом` : 'Новая колонка из текста'} — вставьте (Ctrl+V) готовый вариант: исправление Claude из чата,
-            из письма, откуда угодно.
+            {paste.col ? `Заменить «${cols.find((c) => c.id === paste.col)?.name}» этим текстом` : 'Новое окно из текста'} — вставьте (Ctrl+V) готовый вариант: исправление Claude из чата, из
+            письма, откуда угодно.
           </div>
           <textarea autoFocus dir="auto" value={paste.text} onChange={(e) => setPaste({ ...paste, text: e.target.value })} placeholder="Вставьте текст сюда…" />
           <div className="cmp-acts">
@@ -467,7 +562,7 @@ export function Compare({
               disabled={!paste.text.trim()}
               onClick={() => {
                 const c = paste.col ? cols.find((x) => x.id === paste.col) : undefined;
-                const nm = c?.name ?? (prompt('Название колонки', 'вставлено')?.trim() || 'вставлено');
+                const nm = c?.name ?? (prompt('Название окна', 'вставлено')?.trim() || 'вставлено');
                 void putColumn(nm, c?.role ?? 'ии', paste.text.replace(FRONT, ''), { id: c?.id });
                 setPaste(null);
               }}
@@ -478,99 +573,87 @@ export function Compare({
           </div>
         </div>
       )}
-      <div className="cmp-scroll">
-        <div className="cmp-row cmp-headrow" style={grid}>
-          <div className="cmp-head">Было</div>
-          {cols.map((c, k) => (
-            <div key={c.id} className={`cmp-head ${k === tk ? 'target' : ''}`} title={c.task ? `Задание: ${c.task}` : undefined}>
-              <span className="cmp-role" title={c.role === 'ии' ? 'Вариант ИИ — только читать' : 'Своё — правится прямо в колонке'}>
+      <div className="cmp-wins">
+        <div className="cmp-win">
+          <div className="cmp-head">
+            <span className="cmp-role">📄</span>
+            <span className="cmp-name">Было — статья</span>
+          </div>
+          <ReadWin
+            id={BASE}
+            pieces={basePieces}
+            html={html}
+            hot={focus?.win === BASE ? focus.i : -1}
+            mark={matches[BASE] ?? -1}
+            canTake
+            onTake={(t, b) => void take(t, b)}
+            onPick={(i) => setFocus({ win: BASE, raw: basePieces[i].raw, i })}
+          />
+        </div>
+        {cols.map((c) => (
+          <div key={c.id} className={`cmp-win ${target?.id === c.id ? 'target' : ''}`}>
+            <div className="cmp-head" title={c.task ? `Задание: ${c.task}` : undefined}>
+              <span className="cmp-role" title={c.role === 'ии' ? 'Вариант ИИ — только читать' : 'Своё — правится прямо здесь'}>
                 {c.role === 'ии' ? '🤖' : '✍'}
               </span>
               <span className="cmp-name" onDoubleClick={() => rename(c)} title="Двойной щелчок — переименовать">
                 {c.name}
               </span>
-              <button
-                className={`cmp-star ${k === tk ? 'on' : ''}`}
-                title={k === tk ? 'Сюда несут абзацы кнопки →' : 'Собирать сюда: кнопки → понесут абзацы в эту колонку'}
-                onClick={() => void writeList({ ...man, target: c.id })}
-              >
-                ★
+              {c.role === 'своё' && (
+                <button
+                  className={`cmp-star ${target?.id === c.id ? 'on' : ''}`}
+                  title={target?.id === c.id ? 'Сюда вставляют → и «→ в моё»' : 'Собирать сюда: → и «→ в моё» будут вставлять в это окно'}
+                  onClick={() => void writeList({ ...man, target: c.id })}
+                >
+                  ★
+                </button>
+              )}
+              <button className="cmp-main" disabled={locked} title="Это окно станет текстом статьи; прежний — в архив рядом" onClick={() => void makeMain(c)}>
+                ✓ основным
               </button>
-              <button className="cmp-colmenu" title="Что сделать с колонкой" onClick={(e) => colMenu(e, c, k)}>
+              <button className="cmp-colmenu" title="Что сделать с окном" onClick={(e) => colMenu(e, c)}>
                 ▾
               </button>
             </div>
-          ))}
-          <div className="cmp-head">
-            <button className="cmp-add" title="Добавить колонку" onClick={addMenu}>
-              ＋
-            </button>
-          </div>
-        </div>
-        {!cols.length && (
-          <div className="cmp-msg">
-            Колонок пока нет. Напишите задание сверху и нажмите «✨ Claude → новая колонка» или «＋ колонка» — вставить готовый вариант, из файла, пустую для своего. Claude из
-            терминала кладёт сюда свой вариант командой <code>zametki сравнение добавить …</code>.
-          </div>
-        )}
-        {shown.map(([r, i]) => (
-          <div key={i} className="cmp-row" style={grid}>
-            <div className="cmp-cell a">
-              {r.a ? (
-                <>
-                  <div className="cmp-html md" dir="auto" dangerouslySetInnerHTML={{ __html: html(r.a.raw) }} />
-                  {r.a.notes.length > 0 && (
-                    <span className="cmp-notes" title={r.a.notes.map((n) => n.text).join('\n')}>
-                      ✎ {r.a.notes.length}
-                    </span>
-                  )}
-                  {cols.length > 0 && (
-                    <button className="cmp-take" title="Этот абзац — в колонку ★" onClick={() => void take(i, r.a!.raw, null)}>
-                      →
-                    </button>
-                  )}
-                </>
-              ) : (
-                <div className="cmp-none muted small">—</div>
-              )}
-            </div>
-            {cols.map((c, k) => {
-              const v = lay.cells[k]?.[i] ?? '';
-              const kind = r.kinds[k] ?? 'none';
-              return (
-                <div key={c.id} className={`cmp-cell b ${kind} ${k === tk ? 'target' : ''}`} title={KIND[kind]}>
-                  {c.role === 'своё' ? (
-                    <Cell value={v} onChange={(x) => setCell(k, i, x)} hint={i === first ? 'Пусто — нажмите → у абзаца в другой колонке или пишите своё' : undefined} />
-                  ) : v ? (
-                    <div className="cmp-html md" dir="auto" dangerouslySetInnerHTML={{ __html: html(v) }} />
-                  ) : (
-                    <div className="cmp-none muted small">{kind === 'removed' ? '— убран —' : ''}</div>
-                  )}
-                  {v && k !== tk && (
-                    <button className="cmp-take" title="Этот абзац — в колонку ★" onClick={() => void take(i, v, k)}>
-                      →
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            <div />
+            {c.role === 'ии' ? (
+              <ReadWin
+                id={c.id}
+                pieces={pieces[c.id] ?? []}
+                html={html}
+                hot={focus?.win === c.id ? focus.i : -1}
+                mark={matches[c.id] ?? -1}
+                canTake
+                onTake={(t, b) => void take(t, b)}
+                onPick={(i) => setFocus({ win: c.id, raw: pieces[c.id][i].raw, i })}
+              />
+            ) : (
+              <div className="cmp-body cmp-edit">
+                <LiveEditor
+                  key={c.id}
+                  value={texts[c.id] ?? ''}
+                  onChange={(v) => edit(c.id, v)}
+                  noteId={noteId}
+                  placeholder="Пусто. Нажмите → у абзаца в другом окне (или выделите и «→ в моё») — вставится сюда, где курсор. Или пишите своё."
+                  voice={false}
+                  actions={false}
+                  handle={handleOf(c.id)}
+                  onCursor={(pos) => onCursor(c.id, pos)}
+                  className="dk-editor cmp-editor"
+                />
+              </div>
+            )}
           </div>
         ))}
-        {cols.length > 0 && (
-          <div className="cmp-row cmp-footrow" style={grid}>
-            <div />
-            {cols.map((c, k) => (
-              <div key={c.id}>
-                <button className="cmp-main" disabled={locked} onClick={() => void makeMain(c, k)} title="Эта колонка станет текстом статьи; прежний — в архив рядом">
-                  ✓ Сделать основным
-                </button>
-              </div>
-            ))}
-            <div />
-          </div>
-        )}
+        <button className="cmp-addwin" title="Добавить окно" onClick={addMenu}>
+          ＋
+        </button>
       </div>
+      {!cols.length && (
+        <div className="cmp-msg">
+          Окон пока нет. Напишите задание сверху и нажмите «✨ Claude → новое окно» или «＋ окно» — вставить готовый вариант, из файла, пустое для своего. Claude из терминала кладёт
+          свой вариант командой <code>zametki сравнение добавить …</code>.
+        </div>
+      )}
     </div>
   );
 }
