@@ -22,7 +22,8 @@ import { TagTree } from '../components/Facets';
 import { FolderTree, topPicked, type Picked } from './Tree';
 import { CommentComposer, LinkPicker, SetPicker } from '../components/KbDialogs';
 import { PropsView } from '../components/Props';
-import { NotePane, type PaneFocus } from './NotePane';
+import { NotePane, type PaneFocus, type Variants } from './NotePane';
+import { arabicChanged, asMain, plainForClaude } from '../lib/kb/compare';
 import { sendBridge, useBridgeSync, type BridgeStatus } from './bridge';
 import { Guard } from './Guard';
 import { extApi, native, vaultApi, type ExtOpen } from './native';
@@ -224,7 +225,15 @@ function Desktop() {
     setTabs((l) => l.map((t) => (keys.has(t.key) ? { ...t, key: newTab(t.hist[0]).key } : (keys.add(t.key), t))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const cur = tabs.find((t) => t.key === active) ?? tabs[0];
+  // «рядом» (21.11.2026): вторая заметка справа — любая с любой (статья и её вариация). У каждой —
+  // своя вкладка; cur — та, где сейчас работают (в ней переходы, к ней правая панель)
+  const [split, setSplit] = useLocalStorage<string>('dk.split', '');
+  const [sideFocus, setSideFocus] = useState(false);
+  // как в Obsidian: вторая заметка справа или снизу
+  const [splitDown, setSplitDown] = useLocalStorage<boolean>('dk.splitDown', false);
+  const mainTab = tabs.find((t) => t.key === active) ?? tabs[0];
+  const sideTab = split && split !== mainTab?.key ? tabs.find((t) => t.key === split) : undefined;
+  const cur = sideFocus && sideTab ? sideTab : mainTab;
   const target = cur?.hist[cur.pos];
 
   /** Открыть: в текущей вкладке (с историей) или в новой. */
@@ -235,24 +244,65 @@ function Desktop() {
       if (inNew || !tabs.length) {
         const tab = newTab(tt);
         setTabs((list) => [...list, tab]);
-        setActive(tab.key);
+        if (sideFocus && split) setSplit(tab.key);
+        else setActive(tab.key);
         return;
       }
       setTabs((list) => {
-        const c = list.find((x) => x.key === active) ?? list[0];
+        const c = list.find((x) => x.key === cur?.key) ?? list[0];
         if (!c) return [...list, newTab(tt)];
         return list.map((x) => (x.key === c.key ? { ...x, hist: [...x.hist.slice(0, x.pos + 1), tt].slice(-50), pos: Math.min(x.pos + 1, 49) } : x));
       });
     },
-    [active, tabs.length, setTabs, setActive],
+    [cur?.key, tabs.length, sideFocus, split, setTabs, setActive, setSplit],
   );
-  const step = (d: number) =>
-    cur && setTabs((list) => list.map((x) => (x.key === cur.key ? { ...x, pos: Math.max(0, Math.min(x.hist.length - 1, x.pos + d)) } : x)));
+  const stepTab = (key: string | undefined, d: number) =>
+    key && setTabs((list) => list.map((x) => (x.key === key ? { ...x, pos: Math.max(0, Math.min(x.hist.length - 1, x.pos + d)) } : x)));
+  const step = (d: number) => stepTab(cur?.key, d);
   const closeTab = (key: string) => {
+    if (key === sideTab?.key) {
+      setSplit('');
+      setSideFocus(false);
+      setTabs(tabs.filter((t) => t.key !== key));
+      return;
+    }
     const i = tabs.findIndex((t) => t.key === key);
     const rest = tabs.filter((t) => t.key !== key);
     setTabs(rest);
-    if (key === cur?.key) setActive(rest[Math.max(0, i - 1)]?.key ?? '');
+    if (key === mainTab?.key) setActive(rest.filter((t) => t.key !== split)[Math.max(0, i - 1)]?.key ?? rest.find((t) => t.key !== split)?.key ?? '');
+  };
+  /** Щелчок по вкладке: показать её там, где работают; уже открыта в другой половине — перейти туда. */
+  const showTab = (key: string) => {
+    if (sideTab && key === sideTab.key) return setSideFocus(true);
+    if (key === mainTab?.key) return setSideFocus(false);
+    if (sideFocus && sideTab) setSplit(key);
+    else setActive(key);
+  };
+  /** Открыть заметку рядом (справа). Уже открыта во вкладке — её и поставить рядом. */
+  const openBeside = useCallback(
+    (id: string) => {
+      const have = tabs.find((t) => t.hist[t.pos]?.id === id && t.key !== mainTab?.key);
+      if (have) {
+        setSplit(have.key);
+      } else {
+        const tab = newTab({ id, n: ++seq });
+        setTabs((list) => [...list, tab]);
+        setSplit(tab.key);
+      }
+      setSideFocus(true);
+    },
+    [tabs, mainTab?.key, setTabs, setSplit],
+  );
+  const closeSplit = () => {
+    setSplit('');
+    setSideFocus(false);
+  };
+  /** Поменять местами: заметка «рядом» — в основную половину, основная — рядом. */
+  const swapSplit = () => {
+    if (!sideTab || !mainTab) return;
+    setActive(sideTab.key);
+    setSplit(mainTab.key);
+    setSideFocus(!sideFocus);
   };
 
   // --- окна: сослаться, комментарий, набор; выбор слов в другой заметке ---
@@ -1064,6 +1114,7 @@ function Desktop() {
     menu(e, [
       { label: 'Открыть', icon: '📄', run: () => go({ id: n.id }) },
       { label: 'Открыть в новой вкладке', icon: '⧉', keys: 'средняя кнопка', run: () => go({ id: n.id }, true) },
+      { label: 'Открыть рядом — сравнить с открытой', icon: '◫', run: () => openBeside(n.id) },
       ...family,
       'sep',
       ...common,
@@ -1095,10 +1146,14 @@ function Desktop() {
         run: () => {
           setTabs((list) => list.filter((x) => x.key === key));
           setActive(key);
+          closeSplit();
         },
         disabled: tabs.length < 2,
       },
       'sep',
+      key === sideTab?.key
+        ? { label: 'Убрать «рядом» — вкладка останется', icon: '◧', run: closeSplit }
+        : { label: 'Открыть рядом — справа', icon: '◫', disabled: key === mainTab?.key, run: () => (setSplit(key), setSideFocus(true)) },
       { label: 'Открыть копию в новой вкладке', icon: '⧉', run: () => id && go({ id }, true), disabled: !id },
       ...(id && absOf(id) ? ['sep' as const, ...fileItems(id)] : []),
     ]);
@@ -1157,6 +1212,171 @@ function Desktop() {
     }),
     note?.title ?? '',
   );
+  // --- вариации: дочерние заметки (21.11.2026, хозяин: «вариации — подзаметками, материнскую
+  // сравнивать с дочерними, функции ИИ — к каждой заметке») ---
+  /** Новая вариация — дочерняя заметка `src` (в хранилище — файлом в её папке `Статья/`). */
+  async function newVariant(src: Note, title: string, body: string): Promise<string | null> {
+    if (src.id.startsWith('v:')) return vault.create(dirFor(src.id), { title, body }).catch((e) => (fail(e), null));
+    if (inVault(src.id) || isExt(src.id) || src.id === CLOUD) return null;
+    const now = Date.now();
+    const id = uid();
+    actions.add({ id, title, body, type: 'note', date: null, createdAt: now, updatedAt: now });
+    linkTo(src.id, id, now);
+    return id;
+  }
+  const when = () => {
+    const d = new Date();
+    const p = (x: number) => String(x).padStart(2, '0');
+    return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}-${p(d.getMinutes())}`;
+  };
+  function variantsOf(n: Note): Variants | undefined {
+    if (n.type === 'folder' || n.vault?.mime || isExt(n.id) || n.id === CLOUD || n.id.startsWith('d:') || n.id.startsWith('f:')) return undefined;
+    const kids = kidsOf(n.id)
+      .map((id) => byId.get(id))
+      .filter((x): x is Note => !!x && x.type !== 'folder' && !x.vault?.mime);
+    const pid = parentOf(n.id);
+    const p = pid ? byId.get(pid) : undefined;
+    const parent = p && p.type !== 'folder' && !p.vault?.mime && p.id !== CLOUD && p.id !== EXTDIR ? p : undefined;
+    return {
+      list: kids.map((x) => ({ id: x.id, title: x.title || 'Без названия' })),
+      beside: openBeside,
+      copy: async () => {
+        const id = await newVariant(n, 'Вариант', plainForClaude(n.body ?? ''));
+        if (id) openBeside(id);
+      },
+      claude: async (task, onProgress) => {
+        const res = await native.rework(plainForClaude(n.body ?? ''), task, onProgress);
+        if (!res.trim()) return 'Claude не ответил. Попробуйте ещё раз; если не выходит — перезапустите окно «База».';
+        const words = task.split(/\s+/);
+        const id = await newVariant(n, `Claude — ${words.slice(0, 5).join(' ')}${words.length > 5 ? '…' : ''}`.replace(/[\\/:*?"<>|#^[\]]/g, ' '), res);
+        if (!id) return 'Вариация не записалась';
+        openBeside(id);
+        return '';
+      },
+      parent: parent
+        ? {
+            id: parent.id,
+            title: parent.title || 'Без названия',
+            makeMain: async () => {
+              const was = parent.body ?? '';
+              const text = asMain(was, n.body ?? '');
+              const ar = arabicChanged(was, text);
+              const arNote = ar.length ? `\n\n⚠ Арабский текст здесь не такой, как в «${parent.title}», в ${ar.length} ${ar.length === 1 ? 'месте' : 'местах'}:\n${ar.slice(0, 5).join('\n')}` : '';
+              if (!confirm(`Текст этой вариации станет текстом «${parent.title}»?\n\nПрежний текст «${parent.title}» сохранится вариацией «Было ${when()}». Замечания автора поедут за своими абзацами (нет похожего абзаца — в общие).${arNote}`)) return;
+              const old = await newVariant(parent, `Было ${when()}`, was);
+              if (!old) return;
+              store.update(parent.id, { body: text });
+              setVaultErr(`«${parent.title}» — теперь текст этой вариации. Прежний — вариацией «Было …».`);
+            },
+          }
+        : undefined,
+    };
+  }
+  /** Заметка (или файл) вкладки — в половине окна; focused — в ней работают: правая панель её. */
+  function pane(tab: Tab | undefined, focused: boolean) {
+    const tg = tab?.hist[tab.pos];
+    const n = tg ? byId.get(tg.id) : undefined;
+    if (!tab) return (
+              <div className="dk-empty">
+                <p>{loaded ? 'Откройте заметку слева или создайте новую.' : 'Поднимаю заметки…'}</p>
+                <p className="muted small">Ctrl+K — поиск · Ctrl+N — новая заметка · Alt+← / Alt+→ — назад и вперёд · Ctrl+W — закрыть вкладку</p>
+              </div>
+            );
+    return (
+      <>
+        {n?.vault?.mime ? (
+              <FileView
+                meta={<CardBar file={n} card={cardOf.get(n.id)} onPatch={(p) => toCard(n, p)} onOpenCard={() => {
+                  const c = cardOf.get(n.id);
+                  if (c) go({ id: c.id });
+                  else {
+                    toCard(n, {});
+                    setVaultErr('Карточка заведена — откройте её ещё раз через «📝»');
+                  }
+                }} />}
+                note={n}
+                file={{ id: n.id, name: n.title, type: n.vault.mime, url: '/vault/' + n.vault.path.split('/').map(encodeURIComponent).join('/'), size: 0, path: n.vault.path, createdAt: 0 }}
+                onBack={() => stepTab(tab.key, -1)}
+              />
+            ) : n && tg?.file && n.attachments?.some((a) => a.id === tg.file) ? (
+              <FileView note={n} file={n.attachments.find((a) => a.id === tg.file)!} onBack={() => stepTab(tab.key, -1)} />
+            ) : n ? (
+              <>
+              {isExt(n.id) && (
+                <div className="dk-ext-bar">
+                  <span title={extPath(n.id)}>📄 Файл вне хранилища: {extPath(n.id)} — правки пишутся прямо в него</span>
+                  <button className="link-btn" onClick={() => extApi.reveal(extPath(n.id))}>
+                    Показать в папке
+                  </button>
+                  <button
+                    className="link-btn"
+                    onClick={() => {
+                      copyText(extPath(n.id));
+                      setVaultErr('Путь скопирован');
+                    }}
+                  >
+                    Скопировать путь
+                  </button>
+                  {vault.info && (
+                    <button className="link-btn" onClick={() => void extToVault(n.id, '')}>
+                      Переложить в хранилище
+                    </button>
+                  )}
+                </div>
+              )}
+              <Guard key={`${tab.key}-${n.id}-${tg!.n}`}>
+              <NotePane
+                note={n}
+                focus={tg}
+                allNotes={live}
+                scope={scope.get(n.id)}
+                autoRecord={recordNew === n.id}
+                onVoiceLeft={(vid, nid) => leftVoice.current.set(vid, nid)}
+                toolsSlot={focused ? toolsSlot : null}
+                active={focused}
+                variants={variantsOf(n)}
+                onOpenFile={(fid, inNew) => go({ id: n.id, file: fid }, inNew)}
+                vaultImport={inVault(n.id) ? { files: vault.importFiles, data: vault.importData } : undefined}
+                phone={
+                  n.vault && !n.vault.mime
+                    ? {
+                        mode: phoneOf(n),
+                        own: n.toPhone ?? phone.folders[pathOfId(n.id)],
+                        mirror: phone.mirror,
+                        set: (v) => {
+                          // отметка по самому файлу (в .zametki/телефон.json) — снять: дальше решает выбор здесь
+                          if (phone.folders[pathOfId(n.id)]) phone.setFolder(pathOfId(n.id), null);
+                          store.update(n.id, { toPhone: v ?? undefined });
+                        },
+                      }
+                    : undefined
+                }
+                picking={!!picking && picking.tab === tab.key}
+                rail={rightTab}
+                onRail={openRail}
+                filePath={
+                  n.id.startsWith('v:') && vault.info ? `${vault.info.path}/${pathOfId(n.id)}` : isExt(n.id) ? extPath(n.id) : undefined
+                }
+                onDelete={() =>
+                  void removeNote(n.id, true).then((done) => {
+                    if (!done) return;
+                    if (tab.pos > 0) stepTab(tab.key, -1);
+                    else closeTab(tab.key);
+                  })
+                }
+              />
+              </Guard>
+              </>
+            ) : (
+              <div className="dk-empty">
+                <p>{loaded ? 'Откройте заметку слева или создайте новую.' : 'Поднимаю заметки…'}</p>
+                <p className="muted small">Ctrl+K — поиск · Ctrl+N — новая заметка · Alt+← / Alt+→ — назад и вперёд · Ctrl+W — закрыть вкладку</p>
+              </div>
+            )}
+
+      </>
+    );
+  }
   // счётчики на вкладках правой панели
   const railCounts = useMemo(() => {
     const b = note && !note.vault?.mime ? (note.body ?? '') : '';
@@ -1292,8 +1512,8 @@ function Desktop() {
                 return (
                   <div
                     key={t.key}
-                    className={`dk-tab ${t.key === cur?.key ? 'on' : ''}`}
-                    onClick={() => setActive(t.key)}
+                    className={`dk-tab ${t.key === cur?.key ? 'on' : ''} ${t.key === sideTab?.key ? 'side' : t.key === mainTab?.key && sideTab ? 'main' : ''}`}
+                    onClick={() => showTab(t.key)}
                     onAuxClick={(e) => e.button === 1 && closeTab(t.key)}
                     onContextMenu={(e) => tabMenu(e, t.key)}
                     title={n?.title}
@@ -1337,92 +1557,26 @@ function Desktop() {
               ◨
             </button>
           </div>
-          <div className="dk-page">
-            {note?.vault?.mime ? (
-              <FileView
-                meta={<CardBar file={note} card={cardOf.get(note.id)} onPatch={(p) => toCard(note, p)} onOpenCard={() => {
-                  const c = cardOf.get(note.id);
-                  if (c) go({ id: c.id });
-                  else {
-                    toCard(note, {});
-                    setVaultErr('Карточка заведена — откройте её ещё раз через «📝»');
-                  }
-                }} />}
-                note={note}
-                file={{ id: note.id, name: note.title, type: note.vault.mime, url: '/vault/' + note.vault.path.split('/').map(encodeURIComponent).join('/'), size: 0, path: note.vault.path, createdAt: 0 }}
-                onBack={() => step(-1)}
-              />
-            ) : note && target?.file && note.attachments?.some((a) => a.id === target.file) ? (
-              <FileView note={note} file={note.attachments.find((a) => a.id === target.file)!} onBack={() => step(-1)} />
-            ) : note ? (
-              <>
-              {isExt(note.id) && (
-                <div className="dk-ext-bar">
-                  <span title={extPath(note.id)}>📄 Файл вне хранилища: {extPath(note.id)} — правки пишутся прямо в него</span>
-                  <button className="link-btn" onClick={() => extApi.reveal(extPath(note.id))}>
-                    Показать в папке
+          <div className={`dk-pages ${sideTab ? 'split' : ''} ${splitDown ? 'down' : ''}`}>
+            <div className={`dk-page ${sideTab && !sideFocus ? 'focused' : ''}`} onMouseDownCapture={() => sideTab && setSideFocus(false)}>
+              {mainTab ? pane(mainTab, !sideFocus || !sideTab) : pane(undefined, true)}
+            </div>
+            {sideTab && (
+              <div className={`dk-page dk-side ${sideFocus ? 'focused' : ''}`} onMouseDownCapture={() => setSideFocus(true)}>
+                <div className="dk-side-bar">
+                  <span>{splitDown ? '⬓ снизу' : '◫ рядом'}</span>
+                  <span className="dk-spacer" />
+                  <button className="dk-icon" title={splitDown ? 'Поставить справа' : 'Поставить снизу'} onClick={() => setSplitDown(!splitDown)}>
+                    {splitDown ? '◫' : '⬓'}
                   </button>
-                  <button
-                    className="link-btn"
-                    onClick={() => {
-                      copyText(extPath(note.id));
-                      setVaultErr('Путь скопирован');
-                    }}
-                  >
-                    Скопировать путь
+                  <button className="dk-icon" title="Поменять местами" onClick={swapSplit}>
+                    ⇄
                   </button>
-                  {vault.info && (
-                    <button className="link-btn" onClick={() => void extToVault(note.id, '')}>
-                      Переложить в хранилище
-                    </button>
-                  )}
+                  <button className="dk-icon" title="Убрать «рядом» (вкладка останется)" onClick={closeSplit}>
+                    ✕
+                  </button>
                 </div>
-              )}
-              <Guard key={`${cur!.key}-${note.id}-${target!.n}`}>
-              <NotePane
-                note={note}
-                focus={target}
-                allNotes={live}
-                scope={scope.get(note.id)}
-                autoRecord={recordNew === note.id}
-                onVoiceLeft={(vid, nid) => leftVoice.current.set(vid, nid)}
-                toolsSlot={toolsSlot}
-                onOpenFile={(fid, inNew) => go({ id: note.id, file: fid }, inNew)}
-                vaultImport={inVault(note.id) ? { files: vault.importFiles, data: vault.importData } : undefined}
-                phone={
-                  note.vault && !note.vault.mime
-                    ? {
-                        mode: phoneOf(note),
-                        own: note.toPhone ?? phone.folders[pathOfId(note.id)],
-                        mirror: phone.mirror,
-                        set: (v) => {
-                          // отметка по самому файлу (в .zametki/телефон.json) — снять: дальше решает выбор здесь
-                          if (phone.folders[pathOfId(note.id)]) phone.setFolder(pathOfId(note.id), null);
-                          store.update(note.id, { toPhone: v ?? undefined });
-                        },
-                      }
-                    : undefined
-                }
-                picking={!!picking && picking.tab === cur?.key}
-                rail={rightTab}
-                onRail={openRail}
-                filePath={
-                  note.id.startsWith('v:') && vault.info ? `${vault.info.path}/${pathOfId(note.id)}` : isExt(note.id) ? extPath(note.id) : undefined
-                }
-                onDelete={() =>
-                  void removeNote(note.id, true).then((done) => {
-                    if (!done) return;
-                    if (cur!.pos > 0) step(-1);
-                    else closeTab(cur!.key);
-                  })
-                }
-              />
-              </Guard>
-              </>
-            ) : (
-              <div className="dk-empty">
-                <p>{loaded ? 'Откройте заметку слева или создайте новую.' : 'Поднимаю заметки…'}</p>
-                <p className="muted small">Ctrl+K — поиск · Ctrl+N — новая заметка · Alt+← / Alt+→ — назад и вперёд · Ctrl+W — закрыть вкладку</p>
+                {pane(sideTab, sideFocus)}
               </div>
             )}
           </div>

@@ -3,14 +3,13 @@
 // своего, который буду миксить»; потом: «гибче — сколько угодно окон с какой угодно ролью (своё
 // или для ИИ), вставить откуда угодно, терминальный Claude кладёт свой вариант в колонку».
 //
-// Окна рядом (21.11.2026, третий заход — хозяин: «исправленная версия может быть переработана
-// кардинально, часть сокращена, часть переставлена — а здесь обязательно сопоставление абзацев?»):
-// первое окно — статья как есть («было»), дальше сколько угодно окон-вариантов, каждое — целый текст
-// со своей прокруткой, без раскладки по строкам. Щёлкнули абзац — в других окнах подсвечивается
-// самый похожий, где бы он ни стоял (`bestMatch`). Варианты кладут Claude в окне, Claude из
-// терминала (`zametki сравнение добавить …`, scripts/sravnenie.mjs), вставка, файл.
-// Здесь — без React: абзацы и их места, похожий абзац, «сделать основным» (`asMain`), список окон
-// (`столбцы.json`). Тесты — scripts/kbcompare.test.mjs.
+// Вариации статьи (21.11.2026). Четыре захода «сравнения рядом» хозяин отверг как тяжёлые
+// («тяжёлый, непонятный, долгий, глючный»); осталось простое: вариация — дочерняя заметка
+// статьи, сравнивают двумя заметками рядом (окно «База»: «◫ рядом», справа или снизу), править и
+// ставить замечания можно в обеих. Здесь — без React: текст для Claude без замечаний
+// (`plainForClaude`), «сделать основной» — текст вариации становится статьёй, замечания автора
+// едут за самым похожим абзацем (`asMain`, `bestMatch`), арабский, изменённый по дороге
+// (`arabicChanged`). Тесты — scripts/kbcompare.test.mjs.
 
 import { bare, blocksOf, norm } from './blocks.ts';
 import { buildInner, generalItems, parseRemarks, writeGeneral, apply, type Remark } from './remarks.ts';
@@ -61,18 +60,6 @@ export function similarity() {
 
 /** С какой доли общих слов абзацы считаются одним и тем же, переписанным. */
 const SIMILAR = 0.3;
-
-/** Абзацы текста с местом начала (без строк замечаний) — найти и показать абзац в окне правки. */
-export function spansOf(text: string): { raw: string; from: number }[] {
-  const blocks = blocksOf(text, parseRemarks(text));
-  if (!blocks) {
-    const out: { raw: string; from: number }[] = [];
-    const re = /[^\n](?:[\s\S]*?)(?=\n[ \t]*\n|$)/g;
-    for (const m of text.matchAll(re)) if (m[0].trim()) out.push({ raw: m[0].trimEnd(), from: m.index! });
-    return out;
-  }
-  return blocks.filter((b) => b.raw.trim()).map((b) => ({ raw: bare(b, b.inner).trimEnd(), from: b.from }));
-}
 
 /** Самый похожий абзац среди `pieces`: тот же или переписанный — где бы он ни стоял; -1 — похожего нет. */
 export function bestMatch(raw: string, pieces: string[], sim: (a: string, b: string) => number = similarity()): number {
@@ -149,52 +136,4 @@ export function arabicChanged(base: string, variant: string): string[] {
   const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
   const had = squash(base);
   return [...new Set((variant.match(AR_RUN) ?? []).map(squash).filter((x) => x.length >= 3 && !had.includes(x)))];
-}
-
-// --- список колонок: `.zametki/сравнение/<путь статьи без .md>/столбцы.json` ---
-
-export type Role = 'ии' | 'своё';
-export interface Column {
-  id: string;
-  name: string;
-  /** Чья: вариант ИИ (Claude в окне или в терминале) или своя (вставленная, смесь). */
-  role: Role;
-  /** Файл текста колонки в той же папке. */
-  file: string;
-  /** Когда текст поменялся (окно перечитывает колонку, если `at` новее). */
-  at: number;
-  /** Задание, по которому Claude её сделал. */
-  task?: string;
-}
-export interface Manifest {
-  columns: Column[];
-  /** Куда собирают: туда несут абзацы кнопки →. */
-  target?: string;
-}
-
-/** Папка сравнения статьи — в хранилище, с точкой: ни в дереве, ни на телефоне её нет. */
-export const compareDir = (path: string) => `.zametki/сравнение/${path.replace(/\.md$/i, '')}`;
-
-export function parseManifest(s: string | undefined | null): Manifest {
-  try {
-    const m = JSON.parse(s ?? '') as Manifest;
-    if (m && Array.isArray(m.columns)) return { columns: m.columns.filter((c) => c && c.id && c.file), target: m.target };
-  } catch {
-    /* нет или испорчен — пустой */
-  }
-  return { columns: [] };
-}
-
-/** Колонка по названию: есть — обновить (время, роль, задание), нет — завести. */
-export function upsertColumn(m: Manifest, name: string, role: Role, at: number, task?: string, makeId: () => string = () => Math.random().toString(36).slice(2, 8)): { m: Manifest; col: Column; fresh: boolean } {
-  const key = name.trim().toLowerCase();
-  const old = m.columns.find((c) => c.name.trim().toLowerCase() === key);
-  if (old) {
-    const col: Column = { ...old, role, at, ...(task !== undefined ? { task } : {}) };
-    return { m: { ...m, columns: m.columns.map((c) => (c.id === old.id ? col : c)) }, col, fresh: false };
-  }
-  let id = makeId();
-  while (m.columns.some((c) => c.id === id)) id = makeId();
-  const col: Column = { id, name: name.trim(), role, file: `${id}.md`, at, ...(task ? { task } : {}) };
-  return { m: { ...m, columns: [...m.columns, col] }, col, fresh: true };
 }

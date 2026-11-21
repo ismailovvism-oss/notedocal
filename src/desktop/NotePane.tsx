@@ -30,13 +30,25 @@ import { onFlush } from './flush';
 import { dropEmptyRemarks, generalItems, parseRemarks, phraseOf, remarksText, removeRemark, writeGeneral, type Change, type Remark } from '../lib/kb/remarks';
 import { Preview } from './Preview';
 import { RemarkCard } from './RemarkCard';
-import { Compare } from './Compare';
 import { claudeChanges, shiftUnit, type BlocksDiff } from '../lib/kb/blocks';
 import { splitFrontmatter } from '../lib/kb/markdownFile';
 import { addFootnote, editFootnote, parseFootnotes, removeFootnote, type Footnote } from '../lib/kb/footnotes';
 
 // не лениво: окно держит страницу открытой часами, а пересборка стирает старые куски —
 // догружаемый потом файл мог бы уже исчезнуть (так 02.11.2026 «Свойства» роняли страницу)
+
+/** Вариации заметки — её дочерние заметки (21.11.2026): сравнивать рядом, делать новые. */
+export interface Variants {
+  list: { id: string; title: string }[];
+  /** Открыть заметку рядом (справа). */
+  beside: (id: string) => void;
+  /** Новая вариация — копия текста (без замечаний), рядом. */
+  copy: () => Promise<void>;
+  /** Claude по заданию — новая вариация рядом. */
+  claude: (task: string, onProgress: (p: string) => void) => Promise<string>;
+  /** Эта заметка сама — вариация: её заметка-родитель. */
+  parent?: { id: string; title: string; makeMain: () => Promise<void> };
+}
 
 export interface PaneFocus {
   anchor?: string;
@@ -59,7 +71,12 @@ export function NotePane({
   rail,
   onRail,
   filePath,
+  active = true,
+  variants,
 }: {
+  /** В этой половине окна сейчас работают (их две, когда открыто «рядом»): Ctrl+F и ★ — её. */
+  active?: boolean;
+  variants?: Variants;
   /** Полный путь файла заметки на диске (хранилище, открытый файл) — для вычитки с Claude. */
   filePath?: string;
   /** Какая вкладка правой панели открыта: действия, замечания и сноски рисует эта заметка. */
@@ -156,9 +173,6 @@ export function NotePane({
   // вид: только правка, правка и просмотр рядом, только чтение; колонки можно поменять местами,
   // границу между ними — тянуть (двойной щелчок — поровну)
   const [view, setView] = useLocalStorage<'edit' | 'both' | 'read'>('dk.view', 'edit');
-  // сравнение рядом: было · вариант Claude · моё (./Compare.tsx) — только у файла хранилища
-  const [comparing, setComparing] = useState(false);
-  useEffect(() => setComparing(false), [note.id]);
   const [swap, setSwap] = useLocalStorage<boolean>('dk.swap', false);
   const [ratio, setRatio] = useLocalStorage<number>('dk.ratio', 0.5);
   const work = useRef<HTMLDivElement>(null);
@@ -250,9 +264,11 @@ export function NotePane({
   };
   const openFindRef = useRef(openFind);
   openFindRef.current = openFind;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (!activeRef.current || !(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k !== 'f' && k !== 'h' && k !== 'а' && k !== 'р') return;
       e.preventDefault();
@@ -390,7 +406,7 @@ export function NotePane({
   // ★ с кнопки на микрофоне: новая заметка — и сразу запись; повторное нажатие — пауза
   useEffect(() => {
     if (autoRecord) setTimeout(() => toggleRef.current(), 150);
-    const onRecord = () => toggleRef.current();
+    const onRecord = () => activeRef.current && toggleRef.current();
     window.addEventListener('dk-record', onRecord);
     return () => window.removeEventListener('dk-record', onRecord);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -564,7 +580,7 @@ export function NotePane({
 
   return (
     <div
-      className={`dk-note ${dropping ? 'dk-dropping' : ''} ${view === 'both' || comparing ? 'wide' : ''} ${comparing ? 'cmp-on' : ''}`}
+      className={`dk-note ${dropping ? 'dk-dropping' : ''} ${view === 'both' ? 'wide' : ''}`}
       dir="auto"
       onDragOverCapture={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
@@ -671,28 +687,11 @@ export function NotePane({
               📖
             </button>
           </div>
-          {view === 'both' && !comparing && (
+          {view === 'both' && (
             <button className="dk-icon" title="Поменять колонки местами" onClick={() => setSwap(!swap)}>
               ⇄
             </button>
           )}
-          <button
-            className={`dk-icon ${comparing ? 'on' : ''}`}
-            disabled={!note.id.startsWith('v:')}
-            title={
-              note.id.startsWith('v:')
-                ? comparing
-                  ? 'Закрыть сравнение — вернуться к статье'
-                  : 'Сравнение рядом: статья, вариант Claude по вашему заданию и «моё» — абзацы друг против друга'
-                : 'Сравнение рядом — для заметок-файлов хранилища'
-            }
-            onClick={() => {
-              if (!comparing) save(body);
-              setComparing(!comparing);
-            }}
-          >
-            ⫴
-          </button>
           <button
             className={`dk-icon ${hem ? 'on hem' : ''}`}
             title={hem ? 'Режим Хемингуэя включён: стирать нельзя. Нажмите, чтобы выключить' : 'Режим Хемингуэя: стирать написанное нельзя — пиши вперёд, правь потом'}
@@ -983,24 +982,9 @@ export function NotePane({
           </button>
         </div>
       )}
-      {comparing && note.vault?.path && (
-        <Compare
-          path={note.vault.path}
-          base={body}
-          index={kb.index}
-          noteId={note.id}
-          locked={locked}
-          onMakeMain={(text) => {
-            if (timer.current) clearTimeout(timer.current);
-            setBody(text);
-            save(text);
-          }}
-          onClose={() => setComparing(false)}
-        />
-      )}
       <div
         className={`dk-work ${view} ${swap ? 'swap' : ''}`}
-        style={comparing ? { display: 'none' } : view === 'both' ? ({ '--dk-ratio': String(ratio) } as React.CSSProperties) : undefined}
+        style={view === 'both' ? ({ '--dk-ratio': String(ratio) } as React.CSSProperties) : undefined}
       >
       {/* значки ✎ справа от текста — полоса редактора (src/lib/kb/remarkGutter.ts) */}
       <div className="dk-edit-col" ref={edCol} onContextMenu={textMenu}>
@@ -1139,6 +1123,7 @@ export function NotePane({
             comments={comments}
             marks={marks}
             noteId={note.id}
+            variants={variants}
           />,
           toolsSlot,
         )}
@@ -1257,7 +1242,9 @@ function Tools({
   comments,
   marks,
   noteId,
+  variants,
 }: {
+  variants?: Variants;
   /** Карточка замечания, на которую показали из текста (show — открыть на ней панель). */
   cur: { key: string; n: number; show: boolean } | null;
   /** Ссылки в тексте заметки — по порядку. */
@@ -1870,6 +1857,8 @@ function Tools({
         </div>
       </Block>
 
+      {variants && <VariantsBlock v={variants} native={native_} />}
+
       {native_ && (
         <Block id="claude" title="✨ Claude">
           <div className="dk-list-tools">
@@ -1898,5 +1887,69 @@ function Tools({
         </Block>
       )}
     </div>
+  );
+}
+
+/** Вариации: дочерние заметки — открыть рядом; новая копией или от Claude по заданию; у самой
+ *  вариации — «сделать основной» (её текст становится текстом заметки-родителя). */
+function VariantsBlock({ v, native }: { v: Variants; native: boolean }) {
+  const [task, setTask] = useState('');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const ask = async () => {
+    const t = task.trim();
+    if (!t) return setErr('Напишите, что сделать: «упрости», «сократи вдвое», «перепиши слогом классиков»…');
+    setErr('');
+    setBusy('Claude пишет вариацию…');
+    const msg = await v.claude(t, (p) => setBusy(`Claude пишет вариацию — часть ${p.replace('/', ' из ')}…`));
+    setBusy('');
+    setErr(msg);
+    if (!msg) setTask('');
+  };
+  return (
+    <Block id="variants" title="⧉ Вариации">
+      {v.parent && (
+        <div className="dk-var-parent">
+          <div className="muted small">Это вариация «{v.parent.title}».</div>
+          <div className="dk-list-tools">
+            <B wide t="◫ Рядом: исходная" title={`Открыть «${v.parent.title}» рядом — сравнить`} on={() => v.beside(v.parent!.id)} />
+            <B wide t="⬆ Сделать основной" title={`Текст этой вариации станет текстом «${v.parent.title}»; прежний сохранится вариацией «было …»`} on={() => void v.parent!.makeMain()} />
+          </div>
+        </div>
+      )}
+      {v.list.length > 0 && (
+        <div className="dk-var-list">
+          {v.list.map((x) => (
+            <button key={x.id} className="dk-var" title="Открыть рядом — сравнить" onMouseDown={keep} onClick={() => v.beside(x.id)}>
+              ◫ {x.title}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="dk-list-tools">
+        <B wide t="⧉ Копия — править рядом" title="Новая вариация: копия текста (без замечаний) — дочерней заметкой, рядом" on={() => void v.copy()} />
+      </div>
+      {native && (
+        <>
+          <textarea
+            className="dk-var-task"
+            dir="auto"
+            rows={2}
+            value={task}
+            placeholder="Задание Claude: «упрости для подростка», «сократи вдвое»…"
+            onChange={(e) => setTask(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                void ask();
+              }
+            }}
+          />
+          <B wide t="✨ Claude — вариацией рядом" title="Claude переделает текст по заданию — новой дочерней заметкой (Ctrl+Enter)" on={() => !busy && void ask()} />
+        </>
+      )}
+      {busy && <div className="dk-busy">{busy}</div>}
+      {err && <div className="muted small">{err}</div>}
+    </Block>
   );
 }

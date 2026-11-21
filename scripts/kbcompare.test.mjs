@@ -1,7 +1,7 @@
-// Тесты сравнения рядом: «было», вариант Claude, «моё». npm test.
+// Тесты вариаций: похожий абзац, «сделать основной», текст для Claude, арабский. npm test.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arabicChanged, asMain, bestMatch, parseManifest, piecesOf, plainForClaude, similarity, spansOf, upsertColumn } from '../src/lib/kb/compare.ts';
+import { arabicChanged, asMain, bestMatch, piecesOf, plainForClaude, similarity } from '../src/lib/kb/compare.ts';
 import { parseRemarks } from '../src/lib/kb/remarks.ts';
 
 const AR = 'إِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ';
@@ -56,10 +56,6 @@ test('похожий абзац — где бы он ни стоял: перес
   assert.equal(others[bestMatch(base[2], others)], AR); // арабский — тот же
   assert.equal(bestMatch(base[4], others), -1); // «лишний» убран — похожего нет
   assert.equal(bestMatch('Совсем другие слова здесь', base), -1);
-  // места абзацев — для окна правки
-  const sp = spansOf(BASE);
-  assert.equal(BASE.slice(sp[1].from, sp[1].from + 12), 'Первый абзац');
-  assert.equal(sp.length, 5);
 });
 
 test('сделать основным: замечание едет за своим абзацем туда, куда он переехал; у убранного — в общие', () => {
@@ -82,19 +78,6 @@ test('текст для Claude — без замечаний, со сноска�
   assert.ok(plain.includes('[^1]: Бухари, 1.') && plain.includes(AR));
   assert.deepEqual(arabicChanged(BASE, VARIANT), []);
   assert.deepEqual(arabicChanged(BASE, VARIANT.replace('بِالنِّيَّاتِ', 'بالنيات')), ['إِنَّمَا الْأَعْمَالُ بالنيات']);
-});
-
-test('список колонок: завести, обновить по названию, испорченный файл — пустой список', () => {
-  let n = 0;
-  const id = () => `c${++n}`;
-  let r = upsertColumn({ columns: [] }, 'Claude — проще', 'ии', 1, 'упрости', id);
-  assert.deepEqual([r.fresh, r.col.id, r.col.file], [true, 'c1', 'c1.md']);
-  r = upsertColumn(r.m, 'моё', 'своё', 2, undefined, id);
-  r = upsertColumn(r.m, 'claude — ПРОЩЕ', 'ии', 3, 'ещё проще', id);
-  assert.deepEqual([r.fresh, r.col.id, r.col.at, r.col.task], [false, 'c1', 3, 'ещё проще']);
-  assert.deepEqual(r.m.columns.map((c) => c.name), ['Claude — проще', 'моё']);
-  assert.deepEqual(parseManifest('{не json'), { columns: [] });
-  assert.deepEqual(parseManifest(JSON.stringify(r.m)).columns.length, 2);
 });
 
 test('похожий абзац в большой статье ищется быстро', () => {
