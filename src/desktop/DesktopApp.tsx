@@ -231,6 +231,39 @@ function Desktop() {
   const [sideFocus, setSideFocus] = useState(false);
   // как в Obsidian: вторая заметка справа или снизу
   const [splitDown, setSplitDown] = useLocalStorage<boolean>('dk.splitDown', false);
+  // ширина панелей и граница «рядом» — тянутся мышью (21.11.2026), двойной щелчок — как было
+  const [leftW, setLeftW] = useLocalStorage<number>('dk.leftW', 300);
+  const [rightW, setRightW] = useLocalStorage<number>('dk.rightW', 300);
+  const [ratioSide, setRatioSide] = useLocalStorage<number>('dk.splitRatio', 0.5);
+  const [ratioDown, setRatioDown] = useLocalStorage<number>('dk.splitRatioDown', 0.5);
+  const splitRatio = splitDown ? ratioDown : ratioSide;
+  const setSplitRatio = splitDown ? setRatioDown : setRatioSide;
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const drag = (e: React.PointerEvent, axis: 'x' | 'y', set: (ev: PointerEvent) => void) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const cls = axis === 'x' ? 'dk-dragging' : 'dk-dragging-y';
+    const up = () => {
+      window.removeEventListener('pointermove', set);
+      window.removeEventListener('pointerup', up);
+      document.body.classList.remove(cls);
+    };
+    document.body.classList.add(cls);
+    window.addEventListener('pointermove', set);
+    window.addEventListener('pointerup', up);
+  };
+  const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 160), Math.max(200, window.innerWidth * 0.45)));
+  const dragLeft = (e: React.PointerEvent) => drag(e, 'x', (ev) => setLeftW(clampPanel(ev.clientX)));
+  const dragRight = (e: React.PointerEvent) => drag(e, 'x', (ev) => setRightW(clampPanel(window.innerWidth - ev.clientX)));
+  const dragPages = (e: React.PointerEvent) => {
+    const box = pagesRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const down = splitDown;
+    drag(e, down ? 'y' : 'x', (ev) => {
+      const r = down ? (ev.clientY - box.top) / box.height : (ev.clientX - box.left) / box.width;
+      setSplitRatio(Math.min(0.85, Math.max(0.15, Math.round(r * 200) / 200)));
+    });
+  };
   const mainTab = tabs.find((t) => t.key === active) ?? tabs[0];
   const sideTab = split && split !== mainTab?.key ? tabs.find((t) => t.key === split) : undefined;
   const cur = sideFocus && sideTab ? sideTab : mainTab;
@@ -1450,7 +1483,26 @@ function Desktop() {
 
   return (
     <KbContext.Provider value={kb}>
-      <div className={`dk ${sideShut ? 'no-side' : ''} ${railShut ? 'no-rail' : ''}`}>
+      <div
+        className={`dk ${sideShut ? 'no-side' : ''} ${railShut ? 'no-rail' : ''}`}
+        style={{ '--dk-left': `${leftW}px`, '--dk-right': `${rightW}px` } as React.CSSProperties}
+      >
+        {!sideShut && (
+          <div
+            className="dk-resize dk-resize-left"
+            title="Потяните, чтобы изменить ширину дерева; двойной щелчок — как было"
+            onPointerDown={dragLeft}
+            onDoubleClick={() => setLeftW(300)}
+          />
+        )}
+        {!railShut && (
+          <div
+            className="dk-resize dk-resize-right"
+            title="Потяните, чтобы изменить ширину панели; двойной щелчок — как было"
+            onPointerDown={dragRight}
+            onDoubleClick={() => setRightW(300)}
+          />
+        )}
         <Sidebar
           notes={live}
           scope={showAll ? null : shown}
@@ -1557,10 +1609,22 @@ function Desktop() {
               ◨
             </button>
           </div>
-          <div className={`dk-pages ${sideTab ? 'split' : ''} ${splitDown ? 'down' : ''}`}>
+          <div
+            ref={pagesRef}
+            className={`dk-pages ${sideTab ? 'split' : ''} ${splitDown ? 'down' : ''}`}
+            style={sideTab ? ({ '--dk-split': String(splitRatio) } as React.CSSProperties) : undefined}
+          >
             <div className={`dk-page ${sideTab && !sideFocus ? 'focused' : ''}`} onMouseDownCapture={() => sideTab && setSideFocus(false)}>
               {mainTab ? pane(mainTab, !sideFocus || !sideTab) : pane(undefined, true)}
             </div>
+            {sideTab && (
+              <div
+                className="dk-pages-divider"
+                title={`Потяните, чтобы изменить ${splitDown ? 'высоту' : 'ширину'} заметок; двойной щелчок — поровну`}
+                onPointerDown={dragPages}
+                onDoubleClick={() => setSplitRatio(0.5)}
+              />
+            )}
             {sideTab && (
               <div className={`dk-page dk-side ${sideFocus ? 'focused' : ''}`} onMouseDownCapture={() => setSideFocus(true)}>
                 <div className="dk-side-bar">
