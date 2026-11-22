@@ -32,6 +32,8 @@ import { Preview } from './Preview';
 import { RemarkCard } from './RemarkCard';
 import { acceptChange, claudeChanges, shiftUnit, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { splitFrontmatter } from '../lib/kb/markdownFile';
+import { fixesLeft, roundOf, roundTotal, type Totals } from '../lib/kb/reviewProgress';
+import { goNextFix } from './reviewNav';
 import { addFootnote, editFootnote, parseFootnotes, removeFootnote, type Footnote } from '../lib/kb/footnotes';
 
 // не лениво: окно держит страницу открытой часами, а пересборка стирает старые куски —
@@ -73,7 +75,10 @@ export function NotePane({
   filePath,
   active = true,
   variants,
+  onReviewLeave,
 }: {
+  /** Ушли со статьи, а правки Claude решены не все: окно ненавязчиво напомнит (сколько осталось). */
+  onReviewLeave?: (left: number) => void;
   /** В этой половине окна сейчас работают (их две, когда открыто «рядом»): Ctrl+F и ★ — её. */
   active?: boolean;
   variants?: Variants;
@@ -307,7 +312,37 @@ export function NotePane({
     const d = claudeChanges(splitFrontmatter(review.before).body, splitFrontmatter(review.after).body, body);
     return d.now.some((b) => b.kind !== 'same') || d.removed.length ? d : null;
   }, [review, body]);
-  const fixCount = fixes ? fixes.now.filter((b) => b.kind !== 'same').length + fixes.removed.length : 0;
+  const fixCount = fixesLeft(fixes);
+  // всего за круг: запомнено на первом показе круга (принятое гаснет — «осталось» убывает, «всего» нет)
+  const round = useMemo(() => (review?.after ? roundOf(review.after) : ''), [review?.after]);
+  const total = useMemo(() => {
+    if (!filePath || !round || !fixCount) return fixCount;
+    try {
+      const saved = JSON.parse(localStorage.getItem('dk.review-total') || '{}') as Totals;
+      const r = roundTotal(saved, filePath, round, fixCount);
+      if (r.saved !== saved) localStorage.setItem('dk.review-total', JSON.stringify(r.saved));
+      return r.n;
+    } catch {
+      return fixCount;
+    }
+  }, [filePath, round, fixCount]);
+  // ушли со статьи (другая заметка, вкладка закрыта) с нерешёнными правками — окно напомнит
+  const leftRef = useRef({ n: 0, leave: onReviewLeave });
+  leftRef.current = { n: fixCount, leave: onReviewLeave };
+  useEffect(() => () => {
+    if (leftRef.current.n > 0) leftRef.current.leave?.(leftRef.current.n);
+  }, []);
+  // «↓ К следующему»: ближайший неразобранный абзац (зелёный или «Claude убрал абзац») в просмотре
+  const workRef = useRef<HTMLDivElement>(null);
+  const lastNext = useRef<HTMLElement | null>(null);
+  const [wantNext, setWantNext] = useState(0);
+  const goNext = () => {
+    if (view === 'edit') setView('both');
+    setWantNext((n) => n + 1);
+  };
+  useEffect(() => {
+    if (wantNext) lastNext.current = goNextFix(workRef.current, lastNext.current);
+  }, [wantNext]);
   const acceptAll = () => {
     if (!filePath) return;
     void reviewApi.accept(filePath).then(() => setReview((r) => (r ? { ...r, before: null } : r)));
@@ -712,6 +747,12 @@ export function NotePane({
           </span>
         )}
         <span className="dk-spacer" />
+        {fixes && (
+          // счётчик вычитки и в закреплённой шапке: плашка сверху уезжает при чтении
+          <button className="dk-review-chip" title={`Правки Claude: осталось решить ${fixCount} из ${Math.max(total, fixCount)}. Щелчок — к следующей`} onClick={goNext}>
+            ✓ {fixCount} ↓
+          </button>
+        )}
         <div className="dk-viewbar" role="group" aria-label="Вид заметки">
           <div className="dk-view-seg">
             <button className={view === 'edit' ? 'on' : ''} title="Только правка" onClick={() => setView('edit')}>
@@ -932,8 +973,15 @@ export function NotePane({
       {fixes && (
         <div className="dk-review-bar fresh">
           <span>
-            ✓ Claude поправил статью: изменений — {fixCount}. Они подсвечены зелёным{view === 'edit' ? ' в просмотре (◫ или 📖)' : ''}: {reviewApi.canKeep() ? '«✓ Принять», ' : ''}«как было» и «вернуть» — у каждого абзаца.
+            ✓ Claude поправил статью —{' '}
+            <button className="link-btn dk-review-left" title="Прокрутить к следующему абзацу, по которому ещё нет решения" onClick={goNext}>
+              осталось решить: {fixCount} из {Math.max(total, fixCount)}
+            </button>
+            . Они подсвечены зелёным{view === 'edit' ? ' в просмотре (◫ или 📖)' : ''}: {reviewApi.canKeep() ? '«✓ Принять», ' : ''}«как было» и «вернуть» — у каждого абзаца; решённое гаснет.
           </span>
+          <button className="link-btn" title="Прокрутить к следующему абзацу, по которому ещё нет решения" onClick={goNext}>
+            ↓ К следующему
+          </button>
           <button className="link-btn" title="Правки устраивают — убрать подсветку" onClick={acceptAll}>
             Принять все правки
           </button>
@@ -1020,6 +1068,7 @@ export function NotePane({
         </div>
       )}
       <div
+        ref={workRef}
         className={`dk-work ${view} ${swap ? 'swap' : ''}`}
         style={view === 'both' ? ({ '--dk-ratio': String(ratio) } as React.CSSProperties) : undefined}
       >

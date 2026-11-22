@@ -1246,7 +1246,50 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
 .dk-review-bar span { flex: 1 1 280px; min-width: 0; }
 .dk-review-bar.lock { background: color-mix(in srgb, #f2c200 18%, transparent); border: 1px solid color-mix(in srgb, #d9a400 60%, var(--border)); }
 .dk-review-bar.fresh { background: color-mix(in srgb, #2e8b57 12%, transparent); border: 1px solid color-mix(in srgb, #2e8b57 45%, var(--border)); }
-.pv-block.fixed { background: color-mix(in srgb, #2e8b57 11%, transparent); box-shadow: -6px 0 0 color-mix(in srgb, #2e8b57 11%, transparent); border-radius: 3px; }
+/* неразобранная правка Claude: зелёный фон и сплошная черта слева — видно и при быстрой прокрутке;
+   решённая (принята, возвращена) гаснет целиком */
+.pv-block.fixed { background: color-mix(in srgb, #2e8b57 11%, transparent); box-shadow: -6px 0 0 color-mix(in srgb, #2e8b57 11%, transparent), -9px 0 0 #2e8b57; border-radius: 3px; }
+/* «↓ К следующему» — куда перешли */
+.pv-block.pv-next, .pv-gone.pv-next { animation: pv-next 1.6s ease-out; }
+@keyframes pv-next {
+  0%, 45% { outline: 3px solid #2e8b57; outline-offset: 3px; }
+  100% { outline: 3px solid transparent; outline-offset: 3px; }
+}
+.dk-review-bar .dk-review-left { font: inherit; font-weight: 600; }
+.dk-review-chip {
+  border: 1px solid color-mix(in srgb, #2e8b57 50%, var(--border));
+  background: color-mix(in srgb, #2e8b57 12%, transparent);
+  color: #2e8b57;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 1px 9px;
+  margin-inline-end: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dk-review-chip:hover { background: color-mix(in srgb, #2e8b57 22%, transparent); }
+/* ушли со статьи, не решив все правки: внизу окна, само уходит через 20 с */
+.dk-remind {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 6px 8px 6px 14px;
+  border: 1px solid color-mix(in srgb, #2e8b57 45%, var(--border));
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.16);
+  font-size: 13px;
+}
+.dk-remind span { min-width: 0; }
+.dk-remind .dk-icon { font-size: 13px; min-width: 24px; height: 24px; }
 .pv-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 3px 34px 0 0; margin-inline: 0 34px; font-size: 11.5px; }
 .pv-fix-l { color: #2e8b57; font-weight: 600; }
 .pv-fix button, .pv-gone button {
@@ -1294,6 +1337,7 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
   margin-inline: 0 34px;
   padding: 4px 9px;
   border: 1px dashed color-mix(in srgb, var(--danger, #c0392b) 45%, var(--border));
+  border-inline-start: 3px solid color-mix(in srgb, var(--danger, #c0392b) 70%, transparent);
   border-radius: 7px;
   font-size: 12px;
   color: var(--muted);

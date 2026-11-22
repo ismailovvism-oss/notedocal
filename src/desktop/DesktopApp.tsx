@@ -84,6 +84,13 @@ function Desktop() {
   const renamedRef = useRef<(from: string, to: string) => void>(() => {});
   const vault = useVault((a, b) => renamedRef.current(a, b));
   const [vaultErr, setVaultErr] = useState('');
+  // ушли со статьи на вычитке, не решив все правки Claude: напоминание внизу (само уходит)
+  const [remind, setRemind] = useState<{ id: string; title: string; left: number } | null>(null);
+  useEffect(() => {
+    if (!remind) return;
+    const t = setTimeout(() => setRemind(null), 20000);
+    return () => clearTimeout(t);
+  }, [remind]);
   const fail = useCallback((e: unknown) => setVaultErr((e as Error).message), []);
   // .md вне хранилища, открытые из системы: правятся на месте
   const ext = useExternal((a, b) => renamedRef.current(a, b), setVaultErr);
@@ -266,6 +273,11 @@ function Desktop() {
   };
   const mainTab = tabs.find((t) => t.key === active) ?? tabs[0];
   const sideTab = split && split !== mainTab?.key ? tabs.find((t) => t.key === split) : undefined;
+  // статья, о которой напоминание, снова на экране — напоминание ни к чему
+  const remindShown = !!remind && [mainTab, sideTab].some((t) => t?.hist[t.pos]?.id === remind.id);
+  useEffect(() => {
+    if (remindShown) setRemind(null);
+  }, [remindShown]);
   const cur = sideFocus && sideTab ? sideTab : mainTab;
   const target = cur?.hist[cur.pos];
 
@@ -1390,6 +1402,7 @@ function Desktop() {
                 filePath={
                   n.id.startsWith('v:') && vault.info ? `${vault.info.path}/${pathOfId(n.id)}` : isExt(n.id) ? extPath(n.id) : undefined
                 }
+                onReviewLeave={(left) => setRemind({ id: n.id, title: n.title || 'Без названия', left })}
                 onDelete={() =>
                   void removeNote(n.id, true).then((done) => {
                     if (!done) return;
@@ -1644,6 +1657,25 @@ function Desktop() {
               </div>
             )}
           </div>
+          {remind && !remindShown && (
+            <div className="dk-remind" role="status">
+              <span>
+                В «{remind.title}» осталось решить правок Claude: <b>{remind.left}</b>
+              </span>
+              <button
+                className="link-btn"
+                onClick={() => {
+                  go({ id: remind.id });
+                  setRemind(null);
+                }}
+              >
+                Вернуться
+              </button>
+              <button className="dk-icon" title="Скрыть" onClick={() => setRemind(null)}>
+                ✕
+              </button>
+            </div>
+          )}
         </main>
 
         <aside className="dk-right">
