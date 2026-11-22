@@ -45,6 +45,7 @@ export interface QtLink {
   /** Вычитка: снимки и замок на время правки Claude (baza.py review*). */
   reviewState?: (path: string, cb: (s: string) => void) => void;
   reviewAccept?: (path: string, cb: (s: string) => void) => void;
+  reviewKeep?: (s: string, cb: (s: string) => void) => void;
   bugNotes?: (cb: (s: string) => void) => void;
   bugDo?: (s: string, cb: (s: string) => void) => void;
   voice: (s: string) => void;
@@ -212,6 +213,14 @@ export const reviewApi = {
   state: (path: string): Promise<ReviewState | null> => (link?.reviewState ? ask<ReviewState>((l, d) => l.reviewState!(path, d)).catch(() => null) : Promise.resolve(null)),
   /** Автор принял правки: снимок «до» убрать — подсветка гаснет. */
   accept: (path: string): Promise<unknown> => (link?.reviewAccept ? ask((l, d) => l.reviewAccept!(path, d)).catch(() => null) : Promise.resolve(null)),
+  /** Умеет ли окно принимать правки по одной (в окне со старой программой — нет). */
+  canKeep: () => !!link?.reviewKeep,
+  /** Принята одна правка: новый снимок «до» вместо прежнего `was` (окно пишет, только если на
+   *  диске всё ещё `was`). Ответ — {ok} или {error}. */
+  keep: (path: string, was: string, before: string): Promise<{ ok?: boolean; error?: string }> =>
+    link?.reviewKeep
+      ? ask<{ ok?: boolean; error?: string }>((l, d) => l.reviewKeep!(JSON.stringify({ path, was, before }), d)).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
+      : Promise.resolve({ error: 'окно этого ещё не умеет — перезапустите программу' }),
 };
 
 /** Замечание тестировщика (как в Чатпате): где это было и что не так; ответ — от Claude. */

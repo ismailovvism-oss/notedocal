@@ -198,12 +198,15 @@ export interface BlockChange {
   raw: string;
   /** Как было (у переписанного). */
   was?: string;
+  /** Какой блок старой версии это (по счёту блоков с текстом) — у всех, кроме добавленного. */
+  old?: number;
 }
 export interface BlocksDiff {
   /** По блокам новой версии, по порядку. */
   now: BlockChange[];
-  /** Убранные блоки: текст и перед каким блоком новой версии стоял (now.length — в конце). */
-  removed: { raw: string; before: number }[];
+  /** Убранные блоки: текст, перед каким блоком новой версии стоял (now.length — в конце) и какой
+   *  он по счёту в старой версии. */
+  removed: { raw: string; before: number; old: number }[];
 }
 
 export const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -247,6 +250,7 @@ export function diffBlocks(oldDoc: string, newDoc: string): BlocksDiff {
   for (let i = 0, j = 0; i < A.length || j < B.length; ) {
     if (i < A.length && j < B.length && A[i] === B[j]) {
       now[j].kind = 'same';
+      now[j].old = i;
       usedA.add(i);
       gaps.push(gap);
       gap = { a: [], b: [] };
@@ -264,6 +268,7 @@ export function diffBlocks(oldDoc: string, newDoc: string): BlocksDiff {
     const i = free.get(t)?.shift();
     if (i === undefined) return;
     now[j].kind = 'moved';
+    now[j].old = i;
     usedA.add(i);
   });
   // в одном промежутке: старый и новый блок похожи — переписан; иначе — убран и добавлен
@@ -284,12 +289,12 @@ export function diffBlocks(oldDoc: string, newDoc: string): BlocksDiff {
         }
       }
       if (best >= 0) {
-        now[j] = { kind: 'changed', raw: rawB[j], was: rawA[best] };
+        now[j] = { kind: 'changed', raw: rawB[j], was: rawA[best], old: best };
         usedA.add(best);
       }
     }
     const at = g.b.length ? g.b[g.b.length - 1] + 1 : nextB;
-    for (const i of olds) if (!usedA.has(i)) removed.push({ raw: rawA[i], before: at });
+    for (const i of olds) if (!usedA.has(i)) removed.push({ raw: rawA[i], before: at, old: i });
     nextB = at + 1;
   }
   return { now, removed };
@@ -306,4 +311,53 @@ export function claudeChanges(before: string, after: string, current: string): B
     now: d.now.map((b) => ((b.kind === 'changed' || b.kind === 'added') && inAfter.has(norm(b.raw)) && !inBefore.has(norm(b.raw)) ? b : { kind: 'same', raw: b.raw })),
     removed: d.removed.filter((r) => !inAfter.has(norm(r.raw))),
   };
+}
+
+/** Какую правку Claude принимают по одной: блок нынешнего текста по счёту (как в
+ *  claudeChanges().now) или убранный им блок снимка (`removed[].old`). */
+export type FixPick = { now: number } | { old: number };
+
+/** Автор принял одну правку Claude: снимок «до» (тело, без шапки файла) поправлен так, что
+ *  сравнение её больше не видит. Переписанный блок в снимке заменён нынешним текстом, добавленный
+ *  вставлен на то же место, убранный убран и из снимка. Строки замечаний снимка остаются, где
+ *  стояли: подсветка — про текст. null — на этом месте правки нет (текст успел поменяться). */
+export function acceptChange(before: string, current: string, pick: FixPick): string | null {
+  const olds = (blocksOf(before) ?? []).filter((b) => b.raw.trim());
+  const nows = (blocksOf(current) ?? []).filter((b) => b.raw.trim());
+  const d = diffBlocks(before, current);
+  /** Где кончается сам текст блока (его замечания под ним — дальше). */
+  const textEnd = (b: Block) => b.from + b.raw.trimEnd().length;
+  const splice = (from: number, to: number, insert: string) => before.slice(0, from) + insert + before.slice(to);
+  if ('old' in pick) {
+    const ob = olds[pick.old];
+    if (!ob || !d.removed.some((r) => r.old === pick.old)) return null;
+    // с пустыми строками после него; последний в тексте — с пустыми перед ним
+    let from = ob.from;
+    let to = textEnd(ob) + (before.slice(textEnd(ob)).match(/^\s*/)?.[0].length ?? 0);
+    if (to >= before.length) {
+      to = before.length;
+      from -= before.slice(0, from).match(/\s*$/)?.[0].length ?? 0;
+      return splice(from, to, before.endsWith('\n') && from > 0 ? '\n' : '');
+    }
+    return splice(from, to, '');
+  }
+  const c = d.now[pick.now];
+  const nb = nows[pick.now];
+  if (!c || !nb || (c.kind !== 'changed' && c.kind !== 'added')) return null;
+  const text = bare(nb, nb.inner).trimEnd();
+  if (c.kind === 'changed') {
+    const ob = olds[c.old!];
+    // замечания внутри старого блока (под пунктом, в выноске) — следом, как у «Вернуть как было»
+    return splice(ob.from, textEnd(ob), text + ob.inner.map((r) => `\n\n{>>${r.raw}<<}`).join(''));
+  }
+  // добавленный — за ближайшим блоком выше, что стоит на своём месте (не переставлен и не новый):
+  // иначе сравнение разошлось бы в порядке, и соседний переписанный стал бы «убран и добавлен»
+  let j = pick.now - 1;
+  while (j >= 0 && d.now[j].kind !== 'same' && d.now[j].kind !== 'changed') j--;
+  if (j >= 0) {
+    const at = unitRange(olds[d.now[j].old!]).to;
+    return splice(at, at, '\n\n' + text);
+  }
+  if (olds.length) return splice(olds[0].from, olds[0].from, text + '\n\n');
+  return before + (before.trim() ? '\n\n' : '') + text;
 }

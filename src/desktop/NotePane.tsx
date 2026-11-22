@@ -30,7 +30,7 @@ import { onFlush } from './flush';
 import { dropEmptyRemarks, generalItems, parseRemarks, phraseOf, remarksText, removeRemark, writeGeneral, type Change, type Remark } from '../lib/kb/remarks';
 import { Preview } from './Preview';
 import { RemarkCard } from './RemarkCard';
-import { claudeChanges, shiftUnit, type BlocksDiff } from '../lib/kb/blocks';
+import { acceptChange, claudeChanges, shiftUnit, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { splitFrontmatter } from '../lib/kb/markdownFile';
 import { addFootnote, editFootnote, parseFootnotes, removeFootnote, type Footnote } from '../lib/kb/footnotes';
 
@@ -311,6 +311,23 @@ export function NotePane({
   const acceptAll = () => {
     if (!filePath) return;
     void reviewApi.accept(filePath).then(() => setReview((r) => (r ? { ...r, before: null } : r)));
+  };
+  // принять одну правку: в снимке «до» этот абзац становится таким, как сейчас (blocks.ts,
+  // acceptChange) — подсветка гаснет только у него и не возвращается после перезапуска;
+  // принят последний — то же, что «Принять все правки»
+  const acceptOne = (pick: FixPick) => {
+    const was = review?.before;
+    if (!filePath || !was || !review.after) return;
+    const cur = splitFrontmatter(was).body;
+    const next = acceptChange(cur, body, pick);
+    if (next === null) return;
+    const left = claudeChanges(next, splitFrontmatter(review.after).body, body);
+    if (!left.now.some((b) => b.kind !== 'same') && !left.removed.length) return acceptAll();
+    const before = was.slice(0, was.length - cur.length) + next;
+    void reviewApi.keep(filePath, was, before).then((r) => {
+      if (r.error) return setMsg(`Не принялось: ${r.error}`);
+      setReview((old) => (old && old.before === was ? { ...old, before } : old));
+    });
   };
   // замечание переносят к другому абзацу: следующий щелчок по блоку в просмотре — туда
   const [moving, setMoving] = useState<Remark | null>(null);
@@ -915,7 +932,7 @@ export function NotePane({
       {fixes && (
         <div className="dk-review-bar fresh">
           <span>
-            ✓ Claude поправил статью: изменений — {fixCount}. Они подсвечены зелёным{view === 'edit' ? ' в просмотре (◫ или 📖)' : ''}: «как было» и «вернуть» — у каждого абзаца.
+            ✓ Claude поправил статью: изменений — {fixCount}. Они подсвечены зелёным{view === 'edit' ? ' в просмотре (◫ или 📖)' : ''}: {reviewApi.canKeep() ? '«✓ Принять», ' : ''}«как было» и «вернуть» — у каждого абзаца.
           </span>
           <button className="link-btn" title="Правки устраивают — убрать подсветку" onClick={acceptAll}>
             Принять все правки
@@ -1068,6 +1085,7 @@ export function NotePane({
           remarks={remarks}
           onApply={(c: Change | Change[]) => (locked ? setMsg('Claude сейчас правит статью — подождите, пока закончит') : editor.current?.apply(c))}
           fixes={fixes}
+          onAcceptFix={reviewApi.canKeep() ? acceptOne : undefined}
           moving={moving}
           onMoveStart={startMove}
           onMoveEnd={() => setMoving(null)}

@@ -1260,6 +1260,7 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
   cursor: pointer;
 }
 .pv-fix button:hover, .pv-gone button:hover { border-color: #2e8b57; }
+.pv-fix button.pv-accept, .pv-gone button.pv-accept { color: #2e8b57; font-weight: 600; border-color: color-mix(in srgb, #2e8b57 45%, var(--border)); }
 .pv-was {
   flex: 1 1 100%;
   margin-top: 3px;

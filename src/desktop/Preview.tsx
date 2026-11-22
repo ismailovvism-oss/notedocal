@@ -14,7 +14,7 @@ import type { KbIndex } from '../lib/kb/index';
 import { AR_SIGN } from '../lib/kb/livePreview';
 import { moveRemark, remarkAfter, remarkInItem, type Change, type Remark } from '../lib/kb/remarks';
 import { parseFootnotes } from '../lib/kb/footnotes';
-import { bare, blocksOf, moveUnit, unitRange, type BlocksDiff } from '../lib/kb/blocks';
+import { bare, blocksOf, moveUnit, unitRange, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { RemarkCard } from './RemarkCard';
 
 const AR = '؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿';
@@ -70,9 +70,12 @@ export function Preview({
   onMoveStart,
   onMoveEnd,
   fixes,
+  onAcceptFix,
 }: {
   /** Правки Claude, которые ещё стоят в тексте (вычитка): подсветить, «как было», «вернуть». */
   fixes: BlocksDiff | null;
+  /** «✓ Принять» одну правку: подсветка гаснет только у неё (нет — окно этого не умеет). */
+  onAcceptFix?: (pick: FixPick) => void;
   body: string;
   noteId: string;
   index: KbIndex;
@@ -247,6 +250,13 @@ export function Preview({
     const t = squash(sel.toString());
     return t && t.length <= 200 ? t : undefined;
   };
+  /** «✓ Принять» у одной правки Claude. */
+  const acceptBtn = (pick: FixPick, title: string) =>
+    onAcceptFix && (
+      <button className="pv-accept" title={title} onClick={() => onAcceptFix(pick)}>
+        ✓ Принять
+      </button>
+    );
 
   return (
     <div
@@ -292,6 +302,7 @@ export function Preview({
             {gone.map((g, gi) => (
               <div key={gi} className="pv-gone">
                 <span dir="auto">Claude убрал абзац: «{squash(g.raw).slice(0, 140)}{squash(g.raw).length > 140 ? '…' : ''}»</span>
+                {acceptBtn({ old: g.old }, 'Согласен убрать — больше не показывать')}
                 <button title="Вернуть этот абзац на место" onClick={() => onApply({ from: b.from, to: b.from, insert: g.raw + '\n\n' })}>
                   Вернуть
                 </button>
@@ -392,6 +403,7 @@ export function Preview({
             {fix && (
               <div className="pv-fix">
                 <span className="pv-fix-l">{fix.kind === 'added' ? '＋ добавлено Claude' : '✓ исправлено Claude'}</span>
+                {acceptBtn({ now: k }, fix.kind === 'added' ? 'Добавленный абзац устраивает — убрать подсветку только с него' : 'Правка устраивает — убрать подсветку только с этого абзаца')}
                 {fix.was !== undefined && <button onClick={() => setWasOpen(wasOpen === b.from ? null : b.from)}>{wasOpen === b.from ? 'Скрыть «как было»' : 'Как было'}</button>}
                 {fix.was !== undefined ? (
                   <button title="Вернуть прежний текст абзаца" onClick={() => onApply({ from: b.from, to: b.from + b.raw.trimEnd().length, insert: fix.was! + b.inner.map((r) => `\n\n{>>${r.raw}<<}`).join('') })}>
@@ -433,6 +445,7 @@ export function Preview({
         .map((g, gi) => (
           <div key={gi} className="pv-gone">
             <span dir="auto">Claude убрал абзац: «{squash(g.raw).slice(0, 140)}{squash(g.raw).length > 140 ? '…' : ''}»</span>
+            {acceptBtn({ old: g.old }, 'Согласен убрать — больше не показывать')}
             <button
               title="Вернуть этот абзац на место"
               onClick={() => {
