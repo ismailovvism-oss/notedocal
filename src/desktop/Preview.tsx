@@ -16,6 +16,7 @@ import { moveRemark, remarkAfter, remarkInItem, type Change, type Remark } from 
 import { parseFootnotes } from '../lib/kb/footnotes';
 import { bare, blocksOf, moveUnit, unitRange, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { RemarkCard } from './RemarkCard';
+import { wordMarks } from './wordMarks';
 
 const AR = '؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿';
 const AR_RUN = new RegExp(`[${AR}](?:[${AR} \\t.,:;!?«»()\\-]*[${AR}])?`, 'g');
@@ -31,13 +32,16 @@ const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 const textOfHtml = (html: string) =>
   squash(html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
 
-/** Отрисованный блок; фразы, к которым есть замечания, подсвечены. */
-const Html = memo(function Html({ html, phrases }: { html: string; phrases: string }) {
+/** Отрисованный блок; фразы, к которым есть замечания, подсвечены. `diffWith` — другая сторона
+ *  правки Claude (отрисованная): отличия по словам помечены (./wordMarks.ts; `diffSide` — этот
+ *  блок нынешний абзац или «как было»). */
+const Html = memo(function Html({ html, phrases, diffWith, diffSide = 'new' }: { html: string; phrases: string; diffWith?: string; diffSide?: 'old' | 'new' }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.innerHTML = html;
+    const marks = diffWith ? wordMarks(el, diffWith, diffSide) : null;
     for (const ph of phrases ? phrases.split('\u0001') : []) {
       // фраза внутри одного куска текста — обернуть; через границы разметки — не трогаем
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -53,7 +57,8 @@ const Html = memo(function Html({ html, phrases }: { html: string; phrases: stri
         break;
       }
     }
-  }, [html, phrases]);
+    marks?.();
+  }, [html, phrases, diffWith, diffSide]);
   return <div className="pv-html" ref={ref} />;
 });
 
@@ -297,6 +302,10 @@ export function Preview({
         const plain = html && mine.some((r) => r.phrase) ? textOfHtml(html) : '';
         const found = (r: Remark) => !!r.phrase && plain.includes(squash(r.phrase));
         const worst = worstOf(mine);
+        // прежний текст переписанного блока — для пометок по словам; у списка — по пунктам, если их столько же
+        const wasHtml = fix?.was !== undefined && !b.items ? htmlOf(fix.was) : undefined;
+        const wasItems = fix?.was !== undefined && b.items ? blocksOf(fix.was)?.find((x) => x.items)?.items : undefined;
+        const itemHtml = (it: { from: number; raw: string; notes: Remark[] }) => htmlOf(b.lines ? bare(it, it.notes).replace(/^[ \t]+/, '') : bare(it, it.notes));
         return (
           <div key={b.from} className={`pv-item ${drag?.to === i ? 'drop-before' : ''} ${drag?.to === blocks.length && i === blocks.length - 1 ? 'drop-after' : ''}`}>
             {gone.map((g, gi) => (
@@ -352,10 +361,11 @@ export function Preview({
                 {b.items ? (
                   // список: у каждого пункта свой кружок и свои замечания
                   <div className={`pv-list ${b.loose ? 'loose' : ''} ${b.lines ? 'lines' : ''}`}>
-                    {b.items.map((it) => {
+                    {b.items.map((it, ii) => {
                       const ik = `i${it.from}`;
                       // строка абзаца — без отступа в начале: одна она читалась бы как блок кода
-                      const ih = htmlOf(b.lines ? bare(it, it.notes).replace(/^[ \t]+/, '') : bare(it, it.notes));
+                      const ih = itemHtml(it);
+                      const iwas = wasItems?.length === b.items!.length ? itemHtml(wasItems[ii]) : undefined;
                       const itext = it.notes.some((r) => r.phrase) ? textOfHtml(ih) : '';
                       const ifound = (r: Remark) => !!r.phrase && itext.includes(squash(r.phrase));
                       return (
@@ -377,6 +387,7 @@ export function Preview({
                                 .filter(ifound)
                                 .map((r) => squash(r.phrase!))
                                 .join('\u0001')}
+                              diffWith={iwas !== ih ? iwas : undefined}
                             />
                             {pen(ik, it.notes, `Замечание к ${b.lines ? 'этой строке' : 'этому пункту'}. Выделите слова — замечание будет к ним`)}
                           </div>
@@ -394,6 +405,7 @@ export function Preview({
                         .filter(found)
                         .map((r) => squash(r.phrase!))
                         .join('\u0001')}
+                      diffWith={wasHtml}
                     />
                     {pen(key, mine, 'Замечание к этому месту. Выделите слова — замечание будет к ним')}
                   </>
@@ -421,7 +433,11 @@ export function Preview({
                     ↩ Убрать
                   </button>
                 )}
-                {wasOpen === b.from && fix.was !== undefined && <div className="pv-was md" dir="auto" dangerouslySetInnerHTML={{ __html: arabicRuns(renderMarkdown(fix.was, { index, noteId })) }} />}
+                {wasOpen === b.from && fix.was !== undefined && (
+                  <div className="pv-was md" dir="auto">
+                    <Html html={htmlOf(fix.was)} phrases="" diffWith={html || htmlOf(bare(b, b.inner))} diffSide="old" />
+                  </div>
+                )}
               </div>
             )}
             {openFn?.at === b.from &&
