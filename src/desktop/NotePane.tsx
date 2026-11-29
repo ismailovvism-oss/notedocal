@@ -1548,7 +1548,7 @@ function Tools({
             {toPara.map(card)}
           </>
         )}
-        {count.done > 0 && (flt === 'done' || flt === 'all') && (
+        {remarks.some((r) => r.status === 'done') && (flt === 'done' || flt === 'all') && (
           <B
             wide
             t={`✓ Принять все учтённые (${remarks.filter((r) => r.status === 'done').length})`}
