@@ -59,7 +59,7 @@ export function useExternal(onRenamed: (from: string, to: string) => void, onErr
   useEffect(() => {
     if (!paths.length) return;
     const t = setInterval(() => {
-      if (!native.available()) return;
+      if (!native.linked()) return;
       clearInterval(t);
       for (const p of paths) {
         extApi

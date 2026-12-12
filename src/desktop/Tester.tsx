@@ -9,7 +9,7 @@
 // снова. Цифра на 🐞 горит цветом, когда есть свежие ответы.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { bugApi, type BugNote } from './native';
+import { bugApi, native, type BugNote } from './native';
 
 const OWN = '.bugbox, .bug-backdrop, .bug-hint, .dk-bug, .bug-toast';
 const ST: Record<BugNote['status'], string> = { new: 'новое', ask: 'вопрос вам', done: 'сделано', wont: 'не будет' };
@@ -124,6 +124,7 @@ export function useTester(context: () => Record<string, unknown>, noteTitle: str
       .catch(() => {});
   }, []);
   useEffect(() => {
+    if (native.web()) return; // страница вычитки в браузере: режима тестировщика нет
     // окно подключается не сразу — первая загрузка чуть позже, потом раз в минуту
     const first = setTimeout(load, 1500);
     const t = setInterval(() => document.visibilityState === 'visible' && load(), 60000);
@@ -149,6 +150,7 @@ export function useTester(context: () => Record<string, unknown>, noteTitle: str
   };
 
   useEffect(() => {
+    if (native.web()) return;
     const mine = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest?.(OWN);
     const onMove = (e: MouseEvent) => {
       const on = (pickRef.current || e.altKey) && !busyRef.current;

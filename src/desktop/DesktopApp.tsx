@@ -74,7 +74,8 @@ export default function DesktopApp() {
 
 function Desktop() {
   const [notes, setNotes, loaded] = useNotesStore();
-  const [relations, setRelations] = useLocalStorage<Relation[]>('ndc.relations', []);
+  // страница вычитки в браузере живёт на одном адресе с notedocal: связи notedocal она не читает и не пишет
+  const [relations, setRelations] = useLocalStorage<Relation[]>(native.web() ? 'vychitka.relations' : 'ndc.relations', []);
   const status = useBridgeSync(notes, setNotes, relations, setRelations, loaded);
   const actions = useListActions(setNotes);
   const relActions = useListActions(setRelations);
@@ -126,7 +127,7 @@ function Desktop() {
       ? [{ id: EXTDIR, title: '📄 Открытые файлы', body: '', type: 'folder' as const, date: null, createdAt: 0, updatedAt: 0 }, ...ext.notes]
       : [];
     return vault.info
-      ? [...vault.notes, ...extPart, { id: CLOUD, title: '☁ notedocal', body: '', type: 'folder' as const, date: null, createdAt: 0, updatedAt: 0 }, ...cloudLive]
+      ? [...vault.notes, ...extPart, ...(native.web() ? [] : [{ id: CLOUD, title: '☁ notedocal', body: '', type: 'folder' as const, date: null, createdAt: 0, updatedAt: 0 }]), ...cloudLive]
       : [...extPart, ...cloudLive];
   }, [vault.info, vault.notes, cloudLive, ext.notes]);
   // Заметка с дочерними в хранилище — как в Obsidian: `А.md` и рядом папка `А/` с дочерними.
@@ -475,6 +476,7 @@ function Desktop() {
   /** Раскрыть папку в дереве (новое в ней должно быть видно). */
   const setOpenFolder = (id: string) => setOpen((o) => (o.includes(id) ? o : [...o, id]));
   function createNote(inNew = false, parent: string | null = null) {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     // в хранилище: в корень или в его папку; в облако — в папку ☁ и её подпапки
     if (vault.info && (parent === null || parent.startsWith('d:') || parent.startsWith('v:'))) {
       void vault
@@ -498,6 +500,7 @@ function Desktop() {
     setTimeout(() => document.querySelector<HTMLInputElement>('.dk-title')?.focus(), 50);
   }
   function createFolder(parent: string | null) {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     const name = prompt('Название папки')?.trim();
     if (!name) return;
     if (vault.info && (parent === null || parent.startsWith('d:'))) {
@@ -525,6 +528,7 @@ function Desktop() {
   /** Удалить заметку. Есть дочерние — спросить: вместе с ними или поднять их на уровень выше.
    *  asked — «удалить саму заметку?» уже спросили. false — передумали. */
   async function removeNote(id: string, asked = false): Promise<boolean> {
+    if (native.web()) return false; // страница вычитки в браузере: заметки не удаляют
     const n = index.byId.get(id);
     const title = n?.title || 'Без названия';
     const kids = kidsOf(id);
@@ -573,6 +577,7 @@ function Desktop() {
     return treeRelations.find((r) => !r.deleted && r.type === 'child' && r.to === id)?.from ?? null;
   }
   function move(id: string, from: string | null, to: string | null): Promise<void> | void {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     if (from === to) return;
     // куда в хранилище: в папку, в корень или под заметку (её папка дочерних)
     const intoVault = to === null || to.startsWith('d:') || to.startsWith('v:');
@@ -948,6 +953,7 @@ function Desktop() {
     );
   /** Переложить несколько — по очереди: файлы хранилища переезжают один за другим. */
   async function moveMany(items: Picked[], to: string | null) {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     setTreeSel(new Map());
     for (const x of items) await move(x.id, x.from, to);
   }
@@ -986,6 +992,7 @@ function Desktop() {
   }
   /** Меню выбранных (правая кнопка по одному из них или «что сделать» у полосы). */
   function selMenu(e: React.MouseEvent) {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     const items = picked();
     const at = { clientX: e.clientX, clientY: e.clientY };
     menu(e, [
@@ -1015,6 +1022,7 @@ function Desktop() {
     menu({ ...at, preventDefault() {}, stopPropagation() {} } as unknown as MouseEvent, items);
   }
   function treeMenu(e: React.MouseEvent, node: { id: string; folder: boolean; parent: string | null } | null) {
+    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
     const at = { clientX: e.clientX, clientY: e.clientY };
     // правая кнопка по одному из выбранных — меню на всех; по другому пункту — выбор снимается
     if (node && treeSel.size > 1 && treeSel.has(node.id)) return selMenu(e);
@@ -1596,9 +1604,11 @@ function Desktop() {
                   </div>
                 );
               })}
-              <button className="dk-icon dk-tab-new" title="Новая заметка в новой вкладке (Ctrl+Shift+N)" onClick={() => createNote(true)}>
-                ＋
-              </button>
+              {!native.web() && (
+                <button className="dk-icon dk-tab-new" title="Новая заметка в новой вкладке (Ctrl+Shift+N)" onClick={() => createNote(true)}>
+                  ＋
+                </button>
+              )}
             </div>
             <button
               className={`dk-icon dk-bug ${tester.fresh ? 'hot' : ''}`}
@@ -1690,7 +1700,10 @@ function Desktop() {
                 ['note', '☰', 'Оглавление', 0],
                 ['tags', '#', 'Теги', selectedTags(sel).length],
               ] as [Rail, string, string, number, boolean?][]
-            ).map(([id, icon, label, n, quiet]) => (
+            )
+              // вычитка в браузере: ни комментариев базы, ни ссылок, ни тегов
+              .filter(([id]) => !(native.web() && (id === 'comments' || id === 'links' || id === 'tags')))
+              .map(([id, icon, label, n, quiet]) => (
               <button key={id} role="tab" aria-selected={rightTab === id} className={rightTab === id ? 'on' : ''} title={n > 0 ? `${label} · ${n}` : label} onClick={() => setRightTab(id)}>
                 <span className="dk-rail-ico">{icon}</span>
                 <span className="dk-rail-label">{label}</span>
@@ -1891,6 +1904,12 @@ function Sidebar({
     ]);
   return (
     <aside className="dk-left">
+      {native.web() && (
+        // вход, ключ и имя запоминает страница вычитки (src/vychitka/main.tsx); кнопка просит её сменить
+        <button className="dk-vault" title="Стереть сохранённый вход и вернуться на экран входа" onClick={() => window.dispatchEvent(new Event('vychitka:settings'))}>
+          ⚙ Сменить хранилище или ключ
+        </button>
+      )}
       {native.available() && (
         <button className="dk-vault" title={vault.info?.path ?? 'Хранилище не выбрано'} onClick={vaultMenu}>
           🗄 {vault.info ? vault.info.name : 'Выбрать хранилище'} {vault.loading ? '…' : '▾'}
@@ -1916,9 +1935,11 @@ function Sidebar({
             if (e.key === 'Escape') setQ('');
           }}
         />
-        <button className="dk-icon" title="Новая заметка (Ctrl+N)" onClick={() => onCreate(null, 'note')}>
-          ✎
-        </button>
+        {!native.web() && (
+          <button className="dk-icon" title="Новая заметка (Ctrl+N)" onClick={() => onCreate(null, 'note')}>
+            ✎
+          </button>
+        )}
         {native.available() && (
           <button className="dk-icon" title="Открыть файл .md с диска (Ctrl+Shift+O) — правится на месте, в хранилище не переносится" onClick={onOpenFiles}>
             📂
@@ -2005,6 +2026,8 @@ function Sidebar({
           onSelMenu={onSelMenu}
         />
       )}
+      {!native.web() && (
+      <>
       <div className="dk-scope small">
         <label title="Здоровье, документы, контакты, места, пароли — то, что заводит секретарь">
           <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> показать служебное
@@ -2031,6 +2054,8 @@ function Sidebar({
           ))}
           <div className="muted">Отдельную заметку можно показать или спрятать кнопкой 👁 у неё самой.</div>
         </div>
+      )}
+      </>
       )}
       <div className="dk-status small muted">
         {STATUS[status]}

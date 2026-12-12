@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Вычитка статьи</title>
+    <script>
+      // тема — до отрисовки, чтобы не мигало (как в desktop.html)
+      try {
+        var t = localStorage.getItem('ndc.theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = t;
+        document.documentElement.style.colorScheme = t;
+      } catch (e) {}
+    </script>
+  </head>
+  <body class="dk-body dk-web">
+    <div id="root"></div>
+    <script type="module" src="/src/vychitka/main.tsx"></script>
+  </body>
+</html>

@@ -9,7 +9,9 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "node --test scripts/*.test.mjs",
-    "secretary": "node scripts/secretary.mjs"
+    "secretary": "node scripts/secretary.mjs",
+    "vychitka:cli": "node scripts/vychitka-cli-build.mjs",
+    "vychitka:stand": "node scripts/vychitka-stand.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -10,7 +10,7 @@ import type { Note, Relation } from '../types';
 import { mergeById } from '../lib/storage';
 import { cleanNote, cleanRelation } from '../lib/clean';
 import { loadMeta, saveMeta } from '../lib/notesStore';
-import { attachNative, type QtLink } from './native';
+import { attachNative, native, type QtLink } from './native';
 
 type Msg = Record<string, unknown> & { event?: string; ref?: string };
 
@@ -113,7 +113,8 @@ export function useBridgeSync(
 
   // подключение — когда заметки с устройства уже подняты: иначе пришедшее затёрло бы их
   useEffect(() => {
-    if (!loaded) return;
+    // страница вычитки в браузере (src/vychitka): моста notedocal нет, ни к чему не подключаться
+    if (!loaded || native.web()) return;
     let alive = true;
     (async () => {
       const meta = await loadMeta<Meta>('bridge');

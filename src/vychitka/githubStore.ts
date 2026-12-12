@@ -1,0 +1,431 @@
+// Хранилище страницы вычитки поверх REST API GitHub (или местного стенда, scripts/vychitka-stand.mjs).
+//
+// Общая папка — обычный репозиторий (docs/ВЫЧИТКА-ВЕБ.md): статьи лежат в папке из
+// `.вычитка/хранилище.json` (поле «статьи»), снимки круга правок — в `.вычитка/снимки/<статья без
+// .md>/` (до.md, после.md, замок). Страница видит только `.md` внутри папки статей; всё прочее в
+// репозитории (инструкции, слои, снимки) в дереве не показывается.
+//
+// Сеть берегут так: список — одно дерево (`git/trees?recursive=1`), у каждого файла там sha;
+// тексты кэшируются по sha (тот же sha — тот же текст, повторно не читается никогда). Состояние
+// вычитки страница спрашивает каждые 3 с — это ответ из кэша дерева и текстов, в сеть он идёт
+// только когда у снимка новый sha. Изменения со стороны (ИИ редактора, другой браузер) приносит опрос
+// дерева раз в ~20 с и при возврате на вкладку; по разнице sha он сообщает странице об изменённых
+// и удалённых файлах тем же событием, каким настольная «База» сообщает об изменениях на диске.
+//
+// Ключ: только в заголовке запроса. Он не попадает ни в адреса, ни в сообщения об ошибках, ни в консоль.
+// Без зависимостей от Qt и DOM (в тестах работает под Node: document/window проверяются на месте).
+
+import { StoreConflict, type Store, type StoreChanges, type StoreEntry, type StoreFile, type StoreReview } from './store.ts';
+
+export interface GithubSettings {
+  /** Адрес API; по умолчанию https://api.github.com (стенд — http://127.0.0.1:8787). */
+  api?: string;
+  /** «владелец/название». */
+  repo: string;
+  /** Ветка; по умолчанию main. */
+  branch?: string;
+  /** Личный ключ GitHub (fine-grained, право Contents: Read and write). */
+  key: string;
+  /** Имя редактора — в сообщениях коммитов («Амина: правка — …»). */
+  name: string;
+}
+
+export interface GithubOptions {
+  /** Как часто опрашивать дерево, мс; 0 — не опрашивать сам (тесты зовут poll()). */
+  pollMs?: number;
+}
+
+/** Состояние связи: ok; offline — нет сети (повтор при следующем опросе); auth — ключ отвергнут. */
+export type LinkStatus = 'ok' | 'offline' | 'auth';
+
+const LOCK_TTL = 30 * 60 * 1000; // замок старше получаса не считается (как в vychitka.mjs)
+const SNAP = '.вычитка/снимки/';
+const MARK = '.вычитка/хранилище.json';
+const PAR = 6; // сколько файлов читать одновременно
+
+interface Meta {
+  sha: string;
+  size: number;
+  mtime: number;
+}
+interface Resp {
+  status: number;
+  json: any;
+}
+
+const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+const dirOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+const stem = (p: string) => p.replace(/\.md$/i, '');
+const nameOf = (p: string) => stem(p.slice(p.lastIndexOf('/') + 1));
+
+/** base64 (с переводами строк, как отдаёт GitHub) → строка UTF-8; метка BOM не теряется. */
+export function fromBase64(b64: string): string {
+  const bin = atob(b64.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+/** Строка → base64 через байты UTF-8 (не btoa напрямую: он не знает кириллицы). */
+export function toBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+export class GithubStore implements Store {
+  readonly title: string;
+  /** Папка статей внутри репозитория («статьи»). */
+  readonly articles: string;
+  status: LinkStatus = 'ok';
+
+  private readonly api: string;
+  private readonly repo: string;
+  private readonly branch: string;
+  private readonly key: string;
+  private readonly who: string;
+  private readonly pollMs: number;
+
+  /** Все файлы репозитория по полному пути (дерево последнего ответа). */
+  private meta = new Map<string, Meta>();
+  /** Тексты по sha. */
+  private texts = new Map<string, string>();
+  private inflight = new Map<string, Promise<string | null>>();
+  private clock = 0;
+  /** Своя запись по полному пути: опрос, начатый до неё, этот путь не трогает. */
+  private seq = 0;
+  private touched = new Map<string, number>();
+  private subs = new Set<(c: StoreChanges) => void>();
+  private watchers = new Set<(s: LinkStatus) => void>();
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private polling: Promise<void> | null = null;
+  private lastPoll = 0;
+  private offDom: (() => void) | undefined;
+
+  private constructor(s: GithubSettings, articles: string, opts: GithubOptions) {
+    this.api = (s.api || 'https://api.github.com').replace(/\/+$/, '');
+    this.repo = s.repo.trim();
+    this.branch = (s.branch || 'main').trim();
+    this.key = s.key.trim();
+    this.who = s.name.trim() || 'Вычитка';
+    this.articles = articles;
+    this.pollMs = opts.pollMs ?? 20000;
+    this.title = this.repo;
+  }
+
+  /** Войти: одно дерево и чтение `.вычитка/хранилище.json`. Ошибка — по-русски, готовая к показу. */
+  static async open(s: GithubSettings, opts: GithubOptions = {}): Promise<GithubStore> {
+    if (!/^[^/\s]+\/[^/\s]+$/.test(s.repo.trim())) throw new Error('Хранилище пишется как «владелец/название», например avtor/vychitka');
+    if (!s.key.trim()) throw new Error('Не указан ключ');
+    // заголовок запроса принимает только латиницу и знаки; иначе браузер оборвал бы запрос, и это выглядело бы как «нет связи»
+    if (!/^[\x21-\x7e]+$/.test(s.key.trim())) throw new Error('Ключ не подошёл: в нём есть пробелы или не латинские буквы — вставьте его заново, целиком.');
+    const probe = new GithubStore(s, '', opts);
+    await probe.fetchTree();
+    const mark = probe.meta.get(MARK);
+    if (!mark) throw new Error('Это не общая папка вычитки: в ней нет файла .вычитка/хранилище.json');
+    let cfg: unknown;
+    try {
+      cfg = JSON.parse((await probe.fetchText(MARK)) ?? '');
+    } catch {
+      throw new Error('Файл .вычитка/хранилище.json не читается — это не общая папка вычитки');
+    }
+    const dir = String((cfg as { статьи?: unknown })?.статьи ?? '').replace(/^\/+|\/+$/g, '');
+    if (!dir || dir.split('/').some((x) => x === '..' || x === '.' || x === '')) throw new Error('В .вычитка/хранилище.json не указана папка статей (поле «статьи»)');
+    const store = new GithubStore(s, dir, opts);
+    store.meta = probe.meta;
+    store.texts = probe.texts;
+    store.clock = probe.clock;
+    return store;
+  }
+
+  // ── сеть ────────────────────────────────────────────────────────────────────────────────────
+
+  private setStatus(s: LinkStatus) {
+    if (s === this.status) return;
+    this.status = s;
+    for (const w of this.watchers) w(s);
+  }
+  /** Подписка на состояние связи («нет связи», «ключ не подошёл»); сразу сообщает текущее. */
+  onStatus(cb: (s: LinkStatus) => void): () => void {
+    this.watchers.add(cb);
+    cb(this.status);
+    return () => void this.watchers.delete(cb);
+  }
+
+  private async call(method: string, path: string, body?: unknown, accept = 'application/vnd.github+json'): Promise<Resp> {
+    let r: Response;
+    try {
+      r = await fetch(`${this.api}/repos/${this.repo}/${path}`, {
+        method,
+        // no-cache: GitHub отдаёт ответы с max-age=60 — без проверки после своей записи читалось бы старое;
+        // проверка идёт по ETag, а ответ 304 лимит запросов не тратит
+        cache: 'no-cache',
+        headers: { Authorization: `Bearer ${this.key}`, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      this.setStatus('offline');
+      throw new Error('Нет связи с хранилищем. Проверьте интернет — страница повторит сама, набранное не потеряно.');
+    }
+    if (this.status === 'offline') this.setStatus('ok');
+    let json: unknown = null;
+    if (accept.includes('raw')) json = r.ok ? await r.text() : await r.json().catch(() => null);
+    else json = await r.json().catch(() => null);
+    if (r.status === 401) this.setStatus('auth');
+    else if (this.status === 'auth') this.setStatus('ok');
+    return { status: r.status, json };
+  }
+
+  /** Ошибка по коду ответа — по-русски и по делу, без ключа. */
+  private fail(r: Resp): never {
+    const msg = (r.json && typeof r.json === 'object' && typeof r.json.message === 'string' ? r.json.message : '') as string;
+    if (r.status === 401) throw new Error('Ключ не подошёл: хранилище его не приняло. Проверьте ключ или сделайте новый.');
+    if (r.status === 404) throw new Error('Хранилище не найдено или ключ не даёт к нему доступа.');
+    if (r.status === 403 || r.status === 429) {
+      if (/rate limit|abuse|secondary/i.test(msg) || r.status === 429) throw new Error('GitHub просит подождать: исчерпан лимит запросов. Повторите через несколько минут.');
+      throw new Error('Доступ запрещён: у ключа нет прав на это хранилище (нужно право записи в «Contents»).');
+    }
+    throw new Error(`Хранилище ответило ошибкой ${r.status}${msg ? `: ${msg.slice(0, 200)}` : ''}`);
+  }
+
+  /** Дерево репозитория → кэш файлов; возвращает изменения относительно прежнего кэша. */
+  private async fetchTree(): Promise<{ changed: string[]; removed: string[] }> {
+    const seq0 = this.seq;
+    const r = await this.call('GET', `git/trees/${encodeURIComponent(this.branch)}?recursive=1`);
+    if (r.status !== 200) this.fail(r);
+    if (r.json?.truncated) throw new Error('Хранилище слишком большое для страницы: дерево файлов пришло не целиком.');
+    const next = new Map<string, { sha: string; size: number }>();
+    for (const e of r.json?.tree ?? []) if (e.type === 'blob') next.set(e.path, { sha: e.sha, size: e.size ?? 0 });
+    const changed: string[] = [];
+    const removed: string[] = [];
+    for (const [p, n] of next) {
+      if ((this.touched.get(p) ?? 0) > seq0) continue; // эту запись сделали мы, пока дерево шло
+      const old = this.meta.get(p);
+      if (!old || old.sha !== n.sha) {
+        this.meta.set(p, { sha: n.sha, size: n.size, mtime: ++this.clock });
+        changed.push(p);
+      }
+    }
+    for (const p of [...this.meta.keys()]) {
+      if (next.has(p) || (this.touched.get(p) ?? 0) > seq0) continue;
+      this.meta.delete(p);
+      removed.push(p);
+    }
+    return { changed, removed };
+  }
+
+  /** Текст файла по пути репозитория; кэш по sha. null — файла нет. */
+  private async fetchText(path: string): Promise<string | null> {
+    const m = this.meta.get(path);
+    if (m) {
+      const hit = this.texts.get(m.sha);
+      if (hit !== undefined) return hit;
+    }
+    const key = `${path}@${m?.sha ?? ''}`;
+    const run = this.inflight.get(key);
+    if (run) return run;
+    const job = (async () => {
+      const q = `?ref=${encodeURIComponent(this.branch)}`;
+      let r = await this.call('GET', `contents/${enc(path)}${q}`);
+      if (r.status === 404) {
+        // файл кто-то убрал; дерево узнает об этом на следующем опросе
+        this.meta.delete(path);
+        return null;
+      }
+      if (r.status !== 200) this.fail(r);
+      let text: string;
+      if (r.json?.encoding === 'base64' && typeof r.json.content === 'string' && (r.json.content.length > 0 || !r.json.size)) text = fromBase64(r.json.content);
+      else {
+        // файл больше 1 МБ: содержимого в обычном ответе нет — берём сырым
+        r = await this.call('GET', `contents/${enc(path)}${q}`, undefined, 'application/vnd.github.raw+json');
+        if (r.status !== 200) this.fail(r);
+        text = String(r.json);
+      }
+      const sha = String(r.json?.sha ?? m?.sha ?? '');
+      return this.remember(path, sha, text);
+    })();
+    this.inflight.set(key, job);
+    try {
+      return await job;
+    } finally {
+      this.inflight.delete(key);
+    }
+  }
+  /** Запомнить текст под sha и поставить sha файлу в дереве (если он новее, у файла новое «время»). */
+  private remember(path: string, sha: string, text: string): string {
+    if (sha) this.texts.set(sha, text);
+    const m = this.meta.get(path);
+    if (sha && (!m || m.sha !== sha)) this.meta.set(path, { sha, size: new TextEncoder().encode(text).length, mtime: ++this.clock });
+    return text;
+  }
+
+  // ── Store ───────────────────────────────────────────────────────────────────────────────────
+
+  private fullOf = (rel: string) => `${this.articles}/${rel}`;
+  private articleRels(): string[] {
+    const pre = this.articles + '/';
+    return [...this.meta.keys()].filter((p) => p.startsWith(pre) && /\.md$/i.test(p)).map((p) => p.slice(pre.length)).sort();
+  }
+  private entryOf(rel: string): StoreEntry {
+    const m = this.meta.get(this.fullOf(rel))!;
+    return { path: rel, kind: 'md', version: m.sha, mtime: m.mtime, size: m.size };
+  }
+  private dirsOf(rels: string[]): Set<string> {
+    const d = new Set<string>();
+    for (const p of rels) for (let x = dirOf(p); x; x = dirOf(x)) d.add(x);
+    return d;
+  }
+
+  async list(): Promise<StoreEntry[]> {
+    await this.fetchTree();
+    const rels = this.articleRels();
+    return [...[...this.dirsOf(rels)].sort().map((path) => ({ path, kind: 'dir' as const })), ...rels.map((p) => this.entryOf(p))];
+  }
+
+  async read(paths: string[]): Promise<Record<string, StoreFile>> {
+    const out: Record<string, StoreFile> = {};
+    let next = 0;
+    let err: unknown;
+    const worker = async () => {
+      while (next < paths.length && !err) {
+        const rel = paths[next++];
+        if (!this.meta.has(this.fullOf(rel))) continue;
+        try {
+          const text = await this.fetchText(this.fullOf(rel));
+          const m = this.meta.get(this.fullOf(rel));
+          if (text !== null && m) out[rel] = { text, version: m.sha, mtime: m.mtime };
+        } catch (e) {
+          err = e;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PAR, paths.length) }, worker));
+    if (err) throw err;
+    return out;
+  }
+
+  async write(path: string, text: string, base: string | null): Promise<{ version: string; mtime: number }> {
+    const full = this.fullOf(path);
+    const r = await this.call('PUT', `contents/${enc(full)}`, {
+      message: `${this.who}: правка — ${nameOf(path)}`,
+      content: toBase64(text),
+      branch: this.branch,
+      ...(base ? { sha: base } : {}),
+    });
+    if (r.status === 409 || r.status === 422) throw new StoreConflict();
+    if (r.status !== 200 && r.status !== 201) this.fail(r);
+    const sha = String(r.json?.content?.sha ?? '');
+    this.touched.set(full, ++this.seq);
+    this.texts.set(sha, text);
+    const mtime = ++this.clock;
+    this.meta.set(full, { sha, size: new TextEncoder().encode(text).length, mtime });
+    return { version: sha, mtime };
+  }
+
+  // ── вычитка: снимки круга ─────────────────────────────────────────────────────────────────────
+
+  private snap = (rel: string, file: string) => `${SNAP}${stem(rel)}/${file}`;
+
+  async getReview(path: string): Promise<StoreReview | null> {
+    const names = ['до.md', 'после.md', 'замок'].map((f) => this.snap(path, f));
+    if (!names.some((p) => this.meta.has(p))) return null;
+    const [before, after, lock] = await Promise.all(names.map((p) => (this.meta.has(p) ? this.fetchText(p) : Promise.resolve(null))));
+    const t = lock === null ? NaN : Number(lock.trim());
+    return { lock: Number.isFinite(t) && Date.now() - t < LOCK_TTL, before, after };
+  }
+
+  async putReviewBefore(path: string, was: string, before: string): Promise<void> {
+    const p = this.snap(path, 'до.md');
+    const m = this.meta.get(p);
+    if (!m) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
+    if ((await this.fetchText(p)) !== was) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
+    const cur = this.meta.get(p)!;
+    const r = await this.call('PUT', `contents/${enc(p)}`, { message: `${this.who}: принята правка — ${nameOf(path)}`, content: toBase64(before), branch: this.branch, sha: cur.sha });
+    if (r.status === 409 || r.status === 422) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
+    if (r.status !== 200 && r.status !== 201) this.fail(r);
+    const sha = String(r.json?.content?.sha ?? '');
+    this.touched.set(p, ++this.seq);
+    this.texts.set(sha, before);
+    this.meta.set(p, { sha, size: new TextEncoder().encode(before).length, mtime: ++this.clock });
+  }
+
+  async dropReviewBefore(path: string): Promise<void> {
+    const p = this.snap(path, 'до.md');
+    const m = this.meta.get(p);
+    if (!m) return;
+    const r = await this.call('DELETE', `contents/${enc(p)}`, { message: `${this.who}: принято всё — ${nameOf(path)}`, branch: this.branch, sha: m.sha });
+    if (r.status === 404) {
+      this.meta.delete(p);
+      return;
+    }
+    if (r.status === 409 || r.status === 422) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
+    if (r.status !== 200) this.fail(r);
+    this.touched.set(p, ++this.seq);
+    this.meta.delete(p);
+  }
+
+  // ── опрос изменений ───────────────────────────────────────────────────────────────────────────
+
+  /** Один опрос дерева: что изменилось в папке статей — сообщить подписчикам. Ошибки сети не бросает
+   *  (состояние «нет связи», повтор при следующем опросе). */
+  poll(): Promise<void> {
+    if (this.polling) return this.polling;
+    this.lastPoll = Date.now();
+    const rels0 = this.articleRels();
+    const dirs0 = this.dirsOf(rels0);
+    this.polling = (async () => {
+      let d: { changed: string[]; removed: string[] };
+      try {
+        d = await this.fetchTree();
+      } catch {
+        return; // состояние уже выставлено в call()
+      }
+      const pre = this.articles + '/';
+      const isArt = (p: string) => p.startsWith(pre) && /\.md$/i.test(p);
+      const changed = d.changed.filter(isArt).map((p) => this.entryOf(p.slice(pre.length)));
+      const removed = d.removed.filter(isArt).map((p) => p.slice(pre.length));
+      if (!changed.length && !removed.length) return;
+      const dirs1 = this.dirsOf(this.articleRels());
+      for (const x of dirs1) if (!dirs0.has(x)) changed.unshift({ path: x, kind: 'dir' });
+      for (const x of dirs0) if (!dirs1.has(x)) removed.push(x);
+      for (const cb of this.subs) cb({ changed, removed });
+    })().finally(() => {
+      this.polling = null;
+    });
+    return this.polling;
+  }
+
+  subscribe(cb: (c: StoreChanges) => void): () => void {
+    this.subs.add(cb);
+    this.watch();
+    return () => {
+      this.subs.delete(cb);
+      if (!this.subs.size) this.unwatch();
+    };
+  }
+  private watch() {
+    if (this.timer || !this.pollMs) return;
+    const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+    this.timer = setInterval(() => visible() && void this.poll(), this.pollMs);
+    // вернулись на вкладку — спросить сразу (но не чаще раза в 2 с: visibilitychange и focus приходят парой)
+    const back = () => visible() && Date.now() - this.lastPoll > 2000 && void this.poll();
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', back);
+    if (typeof window !== 'undefined') window.addEventListener('focus', back);
+    this.offDom = () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', back);
+      if (typeof window !== 'undefined') window.removeEventListener('focus', back);
+    };
+  }
+  private unwatch() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.offDom?.();
+    this.offDom = undefined;
+  }
+  /** Остановить опрос (смена хранилища). */
+  dispose() {
+    this.subs.clear();
+    this.watchers.clear();
+    this.unwatch();
+  }
+}

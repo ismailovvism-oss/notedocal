@@ -595,15 +595,18 @@ export function NotePane({
         { label: 'Курсив', icon: 'К', keys: 'Ctrl+I', run: () => h.wrap('*') },
         { label: 'Маркер', icon: 'М', run: () => h.wrap('==') },
         'sep',
-        { label: 'Сослаться этими словами…', icon: '🔗', run: words('link') },
-        { label: 'Метка на слова', icon: '⚓', run: words('anchor') },
-        { label: 'Комментарий к словам…', icon: '💬', run: words('comment') },
-        { label: 'В набор…', icon: '📚', run: words('set') },
-        { label: 'Снять метку', icon: '✕', run: words('unanchor') },
-        'sep',
       );
+      if (!native.web()) // вычитка в браузере: без меток, комментариев базы и наборов
+        items.push(
+          { label: 'Сослаться этими словами…', icon: '🔗', run: words('link') },
+          { label: 'Метка на слова', icon: '⚓', run: words('anchor') },
+          { label: 'Комментарий к словам…', icon: '💬', run: words('comment') },
+          { label: 'В набор…', icon: '📚', run: words('set') },
+          { label: 'Снять метку', icon: '✕', run: words('unanchor') },
+          'sep',
+        );
     }
-    items.push({ label: 'Вставить ссылку [[…]]', icon: '[[', run: () => h.startLink() });
+    if (!native.web()) items.push({ label: 'Вставить ссылку [[…]]', icon: '[[', run: () => h.startLink() });
     if (native.available()) items.push({ label: voiceId.current ? 'Пауза / дальше' : 'Диктовать сюда', icon: '🎤', keys: 'Ctrl+Пробел', run: toggleVoice });
     menu(e, items);
   }
@@ -664,6 +667,8 @@ export function NotePane({
       onDropCapture={onDrop}
     >
       <div className={`dk-note-head ${stuck ? 'stuck' : ''}`} ref={headRef}>
+        {!native.web() && ( // вычитка в браузере: роль, иконка и прочие свойства заметки не правятся
+          <>
         <select
           className="dk-type"
           value={type}
@@ -710,7 +715,9 @@ export function NotePane({
         >
           {String(note.props?.icon ?? '') || '🙂'}
         </button>
-        {phone && (
+          </>
+        )}
+        {phone && !native.web() && (
           <button
             className={`dk-icon ${phone.mode ? 'on' : ''}`}
             title={
@@ -770,6 +777,7 @@ export function NotePane({
               ⇄
             </button>
           )}
+          {!native.web() && (
           <button
             className={`dk-icon ${hem ? 'on hem' : ''}`}
             title={hem ? 'Режим Хемингуэя включён: стирать нельзя. Нажмите, чтобы выключить' : 'Режим Хемингуэя: стирать написанное нельзя — пиши вперёд, правь потом'}
@@ -777,6 +785,7 @@ export function NotePane({
           >
             ✒
           </button>
+          )}
           <button
             className={`dk-remark-chip ${remarks.length ? 'has' : ''} ${remarks.some((r) => r.status === 'done' || r.status === 'ask' || r.status === 'no') ? 'answered' : ''}`}
             title={
@@ -790,6 +799,8 @@ export function NotePane({
           </button>
           <span className="dk-vsep" />
         </div>
+        {!native.web() && (
+          <>
         {scope?.why === 'отметка' && (
           <button
             className="dk-icon"
@@ -816,10 +827,13 @@ export function NotePane({
         >
           🗑
         </button>
+          </>
+        )}
       </div>
 
       <input
         className="dk-title"
+        readOnly={native.web()} // вычитка в браузере: заметку не переименовывают
         value={title}
         placeholder="Название"
         dir="auto"
@@ -834,6 +848,7 @@ export function NotePane({
         }}
       />
 
+      {!native.web() && (
       <div className="dk-tags">
         {tags.map((t) => (
           <span key={t} className="kb-tag">
@@ -871,6 +886,7 @@ export function NotePane({
           ))}
         </datalist>
       </div>
+      )}
 
       {/* вложения: 📎 — выбрать файлы, или перетащить их в заметку */}
       {((note.attachments ?? []).length > 0 || native.available()) && (
@@ -1931,6 +1947,7 @@ function Tools({
         </div>
       </Block>
 
+      {!native.web() && (
       <Block id="links" title="Метки и ссылки">
         <div className="dk-list-tools">
           <B wide t="[[ Ссылка" title="Вставить [[ и выбрать заметку из подсказки" on={() => h()?.startLink()} />
@@ -1943,8 +1960,9 @@ function Tools({
           <B wide t="# Тег" title="Вставить # и выбрать тег" on={() => h()?.insertAtCursor('#')} />
         </div>
       </Block>
+      )}
 
-      {variants && <VariantsBlock v={variants} native={native_} />}
+      {variants && !native.web() && <VariantsBlock v={variants} native={native_} />}
 
       {native_ && (
         <Block id="claude" title="✨ Claude">

@@ -536,8 +536,10 @@ function itemSlot(S: Scan, pos: number): { at: number; pfx: string } | null {
  *  строкой прямо под ними; обычный абзац, таблица и блок кода — отдельным абзацем следом (в
  *  таблице — со словами ячейки под курсором).
  *  `phrase` — выделенные слова (см. phraseOf): замечание к ним всегда новое, `[к словам: …]`.
- *  `whole` — ко всей таблице, без слов ячейки (значок у таблицы, нарисованной целиком). */
-export function remarkAt(doc: string, pos: number, phrase?: string, whole = false): { existing: Remark } | { change: Change; cursor: number } {
+ *  `whole` — ко всей таблице, без слов ячейки (значок у таблицы, нарисованной целиком).
+ *  `raw` — готовое нутро замечания (слова, переписка): вставляется всегда новым замечанием на то же
+ *  место (см. remarkWith). */
+export function remarkAt(doc: string, pos: number, phrase?: string, whole = false, raw?: string): { existing: Remark } | { change: Change; cursor: number } {
   const S = scan(doc);
   const { L, rem, list } = S;
   let i = L.findIndex((l) => pos >= l.from && pos <= l.to);
@@ -567,6 +569,7 @@ export function remarkAt(doc: string, pos: number, phrase?: string, whole = fals
     return list.find((r) => r.kind === 'par' && !r.inline && r.from === L[k].from && r.anchorTo === L[j].to) ?? null;
   };
   const done = (j: number, pfx: string, glue: boolean) => {
+    if (raw !== undefined) return put(j, pfx, glue, raw);
     // к выделенным словам — всегда своё замечание, даже если к этому месту уже есть другое
     if (phrase) return put(j, pfx, glue, buildInner({ text: '', phrase }));
     const r = below(j, glue);
@@ -580,7 +583,7 @@ export function remarkAt(doc: string, pos: number, phrase?: string, whole = fals
   if (table) {
     const t = R.T(i)!;
     const col = row === i ? pos - L[i].from - (L[i].text.length - t.length) : 0;
-    const cell = phrase || (whole || (i > table[0] && DELIM.test(t)) ? '' : cellAt(t, col));
+    const cell = raw !== undefined ? '' : phrase || (whole || (i > table[0] && DELIM.test(t)) ? '' : cellAt(t, col));
     if (!cell) return done(table[1], pre, false);
     return put(table[1], pre, false, buildInner({ text: '', phrase: cell }));
   }
@@ -593,6 +596,16 @@ export function remarkAt(doc: string, pos: number, phrase?: string, whole = fals
   let j = i;
   if (!HEADING.test(R.T(i)!)) while (R.live(j + 1) && !R.starts(j + 1)) j++;
   return done(j, pre, d > 0);
+}
+
+/** Новое замечание с готовым нутром `inner` (buildInner) к месту `pos` — туда же, куда его ставит
+ *  страница по ✎: под пунктом списка, под строкой абзаца из отдельных строк, под абзацем выноски,
+ *  за таблицей и блоком кода, за обычным абзацем отдельным абзацем. Так сторона Claude кладёт
+ *  замечание сама (`вычитка причина`). Место — строка текста, не само замечание. */
+export function remarkWith(doc: string, pos: number, inner: string): Change {
+  const r = remarkAt(doc, pos, undefined, false, inner);
+  if ('existing' in r) throw new Error('в этом месте стоит замечание, а не текст');
+  return r.change;
 }
 
 /** Выделенные слова как фраза замечания: пробелы сжаты; пусто, длиннее 200 знаков или через

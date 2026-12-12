@@ -67,3 +67,8 @@ libre 3 sensor/
 
 # Файл вида папки KDE (Dolphin)
 .directory
+
+# Сборка страницы вычитки для браузера (vite.vychitka.config.ts)
+dist-vychitka/
+# Сборка стороны ИИ для общей папки (npm run vychitka:cli)
+dist-vychitka-cli/

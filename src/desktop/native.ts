@@ -65,6 +65,9 @@ export type VoiceEvent =
   | { event: 'error'; message: string };
 
 let link: QtLink | null = null;
+/** Страница вычитки в обычном браузере (src/vychitka): связь есть, но окна Qt нет — голос,
+ *  кнопки Claude, вложения и орфография скрыты. В настоящем окне всегда false. */
+let webOnly = false;
 const vaultListeners = new Set<(c: VaultChanges) => void>();
 
 /** Хранилище-папка (окно, papka.py). */
@@ -101,9 +104,10 @@ const parse = <T,>(s: string): T | null => {
   }
 };
 
-/** Окно подключилось (./bridge.ts). */
-export function attachNative(l: QtLink) {
+/** Окно подключилось (./bridge.ts). `opts.web` — веб-замена окна (src/vychitka/webLink.ts). */
+export function attachNative(l: QtLink, opts?: { web?: boolean }) {
   link = l;
+  webOnly = !!opts?.web;
   l.voiceEvent.connect((s) => {
     const e = parse<VoiceEvent>(s);
     if (e) for (const cb of voiceListeners) cb(e);
@@ -347,7 +351,12 @@ export const vaultApi = {
 };
 
 export const native = {
-  available: () => !!link,
+  /** Это окно на компьютере (Qt): есть голос, Claude, вложения. В вебе-вычитке — нет. */
+  available: () => !!link && !webOnly,
+  /** Есть связь с файлами хранилища (окно Qt или веб-замена). */
+  linked: () => !!link,
+  /** Страница вычитки в браузере: моста notedocal нет (bridge.ts не подключается). */
+  web: () => webOnly,
   voice: (cmd: { op: 'start'; id: string; lang: string; mic: string } | { op: 'mic'; mic: string } | { op: 'pause' | 'resume' | 'stop' }) =>
     link?.voice(JSON.stringify(cmd)),
   /** Орфография слова: ok — верно (или словаря нет), иначе варианты. Окно молчит 400 мс — «верно». */

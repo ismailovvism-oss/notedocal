@@ -56,4 +56,6 @@ function bridgeDev(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [react(), bridgeDev()],
+  // две страницы: само приложение и вычитка статей в браузере (src/vychitka, docs/ВЫЧИТКА-ВЕБ.md)
+  build: { rollupOptions: { input: { main: 'index.html', vychitka: 'vychitka.html' } } },
 })

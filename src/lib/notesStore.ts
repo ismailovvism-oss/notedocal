@@ -12,14 +12,29 @@ import { seedParseCache, takeParseUpdates, type BodyParse } from './kb/index';
 
 const LEGACY_KEY = 'ndc.notes';
 
+/** Имя базы на устройстве и работа со старой копией в localStorage (`ndc.notes`). */
+let dbName = 'notedocal';
+let legacyOn = true;
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+
+/**
+ * Своя база на устройстве — для страницы вычитки в браузере (src/vychitka). Она выложена по тому
+ * же адресу, что notedocal, а у одного адреса хранилище браузера общее: без этого страница читала
+ * бы и писала заметки notedocal того, кто пользуется обоими. Звать до первого обращения к базе.
+ * Старую копию `ndc.notes` такая страница не читает, не пишет и не стирает.
+ */
+export function isolateStore(name: string) {
+  dbName = name;
+  legacyOn = false;
+  dbPromise = null;
+}
 
 /** База на устройстве; null — IndexedDB нет (старый браузер, запрет) — живём на localStorage. */
 function openDb(): Promise<IDBDatabase | null> {
   if (!dbPromise) {
     dbPromise = new Promise((resolve) => {
       if (typeof indexedDB === 'undefined') return resolve(null);
-      const req = indexedDB.open('notedocal', 1);
+      const req = indexedDB.open(dbName, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         db.createObjectStore('notes', { keyPath: 'id' });
@@ -83,6 +98,7 @@ export async function persistParse(): Promise<void> {
 }
 
 function legacy(): Note[] {
+  if (!legacyOn) return [];
   try {
     const raw = localStorage.getItem(LEGACY_KEY);
     return raw ? (JSON.parse(raw) as Note[]) : [];
@@ -130,6 +146,7 @@ export function useNotesStore() {
     const t = setTimeout(() => {
       const d = db.current;
       if (!d) {
+        if (!legacyOn) return;
         try {
           localStorage.setItem(LEGACY_KEY, JSON.stringify(notes));
         } catch {
@@ -146,7 +163,7 @@ export function useNotesStore() {
         .then(() => {
           for (const n of changed) stored.current.set(n.id, n);
           // перенос из localStorage закончен: старая копия больше не нужна
-          if (localStorage.getItem(LEGACY_KEY) !== null) localStorage.removeItem(LEGACY_KEY);
+          if (legacyOn && localStorage.getItem(LEGACY_KEY) !== null) localStorage.removeItem(LEGACY_KEY);
         })
         .catch(() => {
           /* повторим при следующей правке */

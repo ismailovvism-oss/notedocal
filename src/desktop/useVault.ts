@@ -128,7 +128,7 @@ export function useVault(onRenamed: (from: string, to: string) => void): Vault {
   useEffect(() => {
     let alive = true;
     const t = setInterval(() => {
-      if (!native.available()) return;
+      if (!native.linked()) return;
       clearInterval(t);
       vaultApi
         .info()
