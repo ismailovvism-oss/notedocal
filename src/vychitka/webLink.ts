@@ -1,19 +1,25 @@
-// Веб-замена объекта `link` (QtLink, src/desktop/native.ts) для страницы вычитки в обычном браузере.
+// Веб-замена объекта `link` (QtLink, src/desktop/native.ts) для страницы «Базы» в обычном браузере.
 //
-// В настольной «Базе» слоты отвечают baza.py и papka.py: список файлов, чтение, запись, снимки
-// вычитки. Здесь на их месте — то же самое поверх сменного хранилища (./store.ts). Слоты
-// называются и отвечают так же (JSON-строка; ошибка — {"error": …}), поэтому страница
-// (DesktopApp, useVault, NotePane) не знает, что окна Qt нет.
+// В настольной «Базе» слоты отвечают baza.py и papka.py: список файлов, чтение, запись, перенос,
+// корзина, папки, снимки вычитки. Здесь на их месте — то же самое поверх сменного хранилища
+// (./store.ts). Слоты называются и отвечают так же (JSON-строка; ошибка — {"error": …}), поэтому
+// страница (DesktopApp, useVault, NotePane) не знает, что окна Qt нет.
 //
-// Чего здесь нет сознательно (режим «только вычитка»): голос, кнопки Claude, орфография,
-// вложения, «открыть файл с диска», перенос и удаление файлов. Они отвечают «недоступно» —
-// кнопки к ним скрыты (native.available() в веб-режиме ложно, см. attachNative), а если что-то
-// всё же вызовется, это сообщение в плашке страницы, а не исключение в консоли.
+// Режим страницы — у хранилища (store.mode), решён при входе; attachWeb передаёт его странице
+// (native.reviewOnly()). В режиме вычитки перенос, удаление и папки отвечают «недоступно».
+// Чего в браузере нет вообще: голос, кнопки Claude, орфография, вложения, «открыть файл с диска».
+// Они отвечают «недоступно» — кнопки к ним скрыты (native.available() в браузере ложно), а если
+// что-то всё же вызовется, это сообщение в плашке страницы, а не исключение в консоли.
 
-import type { QtLink } from '../desktop/native.ts';
-import { StoreConflict, type Store } from './store.ts';
+import { attachNative, type QtLink, type WebStores } from '../desktop/native.ts';
+import { REVIEW_ONLY, StoreConflict, type Store } from './store.ts';
 
-const NOT_HERE = 'В режиме вычитки это недоступно';
+const NOT_HERE = 'В браузере это недоступно';
+
+/** Подключить страницу к хранилищу: веб-замена окна и режим (вычитка или личная база) — одним местом. */
+export function attachWeb(store: Store, stores?: WebStores) {
+  attachNative(createWebLink(store), { web: true, reviewOnly: store.mode === 'review', stores });
+}
 
 type Cb = (s: string) => void;
 const none = { connect: () => {} };
@@ -32,7 +38,11 @@ export function createWebLink(store: Store): QtLink {
       (e: unknown) => cb(JSON.stringify({ error: e instanceof Error ? e.message : String(e) })),
     );
   };
-  const refuse = (cb: Cb) => cb(JSON.stringify({ error: NOT_HERE }));
+  const refuse = (cb: Cb, why = NOT_HERE) => cb(JSON.stringify({ error: why }));
+  /** Слот личной базы: в режиме вычитки — отказ, как раньше. */
+  const base = (cb: Cb, job: () => Promise<unknown>) => (store.mode === 'base' ? reply(cb, job) : refuse(cb, REVIEW_ONLY));
+  /** Версии под путём (файл или папка со всем, что в ней). */
+  const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/');
 
   // изменения со стороны: хранилище сообщает — страница получает то же событие, что от окна Qt
   const onVault = new Set<Cb>();
@@ -99,9 +109,27 @@ export function createWebLink(store: Store): QtLink {
           throw e;
         }
       }),
-    vaultMove: (_s, cb) => refuse(cb),
-    vaultDelete: (_p, cb) => refuse(cb),
-    vaultMkdir: (_p, cb) => refuse(cb),
+    // как papka.py: перенос — {from, to}, на месте `to` уже что-то есть — ошибка «уже есть: …»;
+    // удаление — в корзину `.trash/`; папка — завести (уже есть — ничего). Ответ — {ok: true}.
+    vaultMove: (s, cb) =>
+      base(cb, async () => {
+        const { from, to } = JSON.parse(s) as { from: string; to: string };
+        await store.move(from, to);
+        // перенос содержимое не меняет — версии едут следом, и правка на новом месте идёт без отказа
+        for (const [p, v] of [...versions]) {
+          if (!under(p, from)) continue;
+          versions.delete(p);
+          versions.set(to + p.slice(from.length), v);
+        }
+        return { ok: true };
+      }),
+    vaultDelete: (path, cb) =>
+      base(cb, async () => {
+        await store.remove(path);
+        for (const p of [...versions.keys()]) if (under(p, path)) versions.delete(p);
+        return { ok: true };
+      }),
+    vaultMkdir: (path, cb) => base(cb, () => store.mkdir(path).then(() => ({ ok: true }))),
     vaultImport: (cb) => cb('[]'),
     vaultImportData: (_s, cb) => refuse(cb),
 

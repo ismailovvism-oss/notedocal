@@ -596,7 +596,7 @@ export function NotePane({
         { label: 'Маркер', icon: 'М', run: () => h.wrap('==') },
         'sep',
       );
-      if (!native.web()) // вычитка в браузере: без меток, комментариев базы и наборов
+      if (!native.reviewOnly()) // вычитка в браузере: без меток, комментариев базы и наборов
         items.push(
           { label: 'Сослаться этими словами…', icon: '🔗', run: words('link') },
           { label: 'Метка на слова', icon: '⚓', run: words('anchor') },
@@ -606,7 +606,7 @@ export function NotePane({
           'sep',
         );
     }
-    if (!native.web()) items.push({ label: 'Вставить ссылку [[…]]', icon: '[[', run: () => h.startLink() });
+    if (!native.reviewOnly()) items.push({ label: 'Вставить ссылку [[…]]', icon: '[[', run: () => h.startLink() });
     if (native.available()) items.push({ label: voiceId.current ? 'Пауза / дальше' : 'Диктовать сюда', icon: '🎤', keys: 'Ctrl+Пробел', run: toggleVoice });
     menu(e, items);
   }
@@ -667,7 +667,7 @@ export function NotePane({
       onDropCapture={onDrop}
     >
       <div className={`dk-note-head ${stuck ? 'stuck' : ''}`} ref={headRef}>
-        {!native.web() && ( // вычитка в браузере: роль, иконка и прочие свойства заметки не правятся
+        {!native.reviewOnly() && ( // вычитка в браузере: роль, иконка и прочие свойства заметки не правятся
           <>
         <select
           className="dk-type"
@@ -777,7 +777,7 @@ export function NotePane({
               ⇄
             </button>
           )}
-          {!native.web() && (
+          {!native.reviewOnly() && (
           <button
             className={`dk-icon ${hem ? 'on hem' : ''}`}
             title={hem ? 'Режим Хемингуэя включён: стирать нельзя. Нажмите, чтобы выключить' : 'Режим Хемингуэя: стирать написанное нельзя — пиши вперёд, правь потом'}
@@ -799,9 +799,10 @@ export function NotePane({
           </button>
           <span className="dk-vsep" />
         </div>
-        {!native.web() && (
+        {!native.reviewOnly() && ( // вычитка в браузере: ни свойств, ни удаления
           <>
-        {scope?.why === 'отметка' && (
+        {/* «служебное» — деление notedocal; в браузере его переключателя нет, спрятанное не вернуть */}
+        {scope?.why === 'отметка' && !native.web() && (
           <button
             className="dk-icon"
             title="Вернуть как по правилам (по роли и папке)"
@@ -810,6 +811,7 @@ export function NotePane({
             ↺
           </button>
         )}
+        {!native.web() && (
         <button
           className={`dk-icon ${scope && !scope.shown ? '' : 'on'}`}
           title={scope && !scope.shown ? 'Показывать в Базе' : 'Спрятать из Базы (останется в notedocal, ссылки работают)'}
@@ -817,6 +819,7 @@ export function NotePane({
         >
           {scope && !scope.shown ? '🙈' : '👁'}
         </button>
+        )}
         <button className={`dk-icon ${propsOpen ? 'on' : ''}`} title="Свойства" onClick={() => setPropsOpen((v) => !v)}>
           ⚙
         </button>
@@ -833,7 +836,7 @@ export function NotePane({
 
       <input
         className="dk-title"
-        readOnly={native.web()} // вычитка в браузере: заметку не переименовывают
+        readOnly={native.reviewOnly()} // вычитка в браузере: заметку не переименовывают
         value={title}
         placeholder="Название"
         dir="auto"
@@ -848,7 +851,7 @@ export function NotePane({
         }}
       />
 
-      {!native.web() && (
+      {!native.reviewOnly() && (
       <div className="dk-tags">
         {tags.map((t) => (
           <span key={t} className="kb-tag">
@@ -1185,9 +1188,11 @@ export function NotePane({
             >
               копировать путь
             </button>
-            <button className="link-btn" title="Открыть проводник на этом файле" onClick={() => extApi.reveal(filePath)}>
-              показать в папке
-            </button>
+            {!native.web() && ( // в браузере проводника нет
+              <button className="link-btn" title="Открыть проводник на этом файле" onClick={() => extApi.reveal(filePath)}>
+                показать в папке
+              </button>
+            )}
           </>
         ) : (
           <span>☁ заметка в облаке notedocal — отдельного файла на диске нет</span>
@@ -1947,7 +1952,7 @@ function Tools({
         </div>
       </Block>
 
-      {!native.web() && (
+      {!native.reviewOnly() && (
       <Block id="links" title="Метки и ссылки">
         <div className="dk-list-tools">
           <B wide t="[[ Ссылка" title="Вставить [[ и выбрать заметку из подсказки" on={() => h()?.startLink()} />
@@ -1962,7 +1967,7 @@ function Tools({
       </Block>
       )}
 
-      {variants && !native.web() && <VariantsBlock v={variants} native={native_} />}
+      {variants && !native.reviewOnly() && <VariantsBlock v={variants} native={native_} />}
 
       {native_ && (
         <Block id="claude" title="✨ Claude">

@@ -74,7 +74,7 @@ export default function DesktopApp() {
 
 function Desktop() {
   const [notes, setNotes, loaded] = useNotesStore();
-  // страница вычитки в браузере живёт на одном адресе с notedocal: связи notedocal она не читает и не пишет
+  // страница в браузере живёт на одном адресе с notedocal: связи notedocal она не читает и не пишет
   const [relations, setRelations] = useLocalStorage<Relation[]>(native.web() ? 'vychitka.relations' : 'ndc.relations', []);
   const status = useBridgeSync(notes, setNotes, relations, setRelations, loaded);
   const actions = useListActions(setNotes);
@@ -208,7 +208,9 @@ function Desktop() {
   // правая панель — вкладками (как в «Вычитке»): действия, замечания, сноски — открытой заметки
   // (их рисует NotePane), «заметка» — оглавление и связи, «теги» — отбор по всей базе
   type Rail = 'tools' | 'remarks' | 'foot' | 'comments' | 'links' | 'note' | 'tags';
-  const [rightTab, setRightTab] = useLocalStorage<Rail>('dk.rail', 'tools');
+  const [railSaved, setRightTab] = useLocalStorage<Rail>('dk.rail', 'tools');
+  // вычитка в браузере: вкладок комментариев, ссылок и тегов нет — запомненная из личной базы не открывается
+  const rightTab: Rail = native.reviewOnly() && (railSaved === 'comments' || railSaved === 'links' || railSaved === 'tags') ? 'tools' : railSaved;
   // панели прячутся: слева дерево, справа инструменты; «Фокус» — обе разом, остаётся текст
   const [sideShut, setSideShut] = useLocalStorage<boolean>('dk.sideShut', false);
   const [railShut, setRailShut] = useLocalStorage<boolean>('dk.railShut', false);
@@ -368,6 +370,7 @@ function Desktop() {
         if (!id && t.name) {
           id = index.byName.get(t.name.trim().toLowerCase())?.[0]?.id;
           if (!id) {
+            if (native.reviewOnly()) return setVaultErr(`Заметки «${t.name}» нет`); // вычитка в браузере: заметки не создают
             if (!confirm(`Заметки «${t.name}» нет. Создать?`)) return;
             if (vault.info) {
               void vault.create('', { title: t.name.trim() }).then((nid) => go({ id: nid })).catch(fail);
@@ -476,7 +479,7 @@ function Desktop() {
   /** Раскрыть папку в дереве (новое в ней должно быть видно). */
   const setOpenFolder = (id: string) => setOpen((o) => (o.includes(id) ? o : [...o, id]));
   function createNote(inNew = false, parent: string | null = null) {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     // в хранилище: в корень или в его папку; в облако — в папку ☁ и её подпапки
     if (vault.info && (parent === null || parent.startsWith('d:') || parent.startsWith('v:'))) {
       void vault
@@ -500,7 +503,7 @@ function Desktop() {
     setTimeout(() => document.querySelector<HTMLInputElement>('.dk-title')?.focus(), 50);
   }
   function createFolder(parent: string | null) {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     const name = prompt('Название папки')?.trim();
     if (!name) return;
     if (vault.info && (parent === null || parent.startsWith('d:'))) {
@@ -528,7 +531,7 @@ function Desktop() {
   /** Удалить заметку. Есть дочерние — спросить: вместе с ними или поднять их на уровень выше.
    *  asked — «удалить саму заметку?» уже спросили. false — передумали. */
   async function removeNote(id: string, asked = false): Promise<boolean> {
-    if (native.web()) return false; // страница вычитки в браузере: заметки не удаляют
+    if (native.reviewOnly()) return false; // вычитка в браузере: заметки не удаляют
     const n = index.byId.get(id);
     const title = n?.title || 'Без названия';
     const kids = kidsOf(id);
@@ -577,7 +580,7 @@ function Desktop() {
     return treeRelations.find((r) => !r.deleted && r.type === 'child' && r.to === id)?.from ?? null;
   }
   function move(id: string, from: string | null, to: string | null): Promise<void> | void {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     if (from === to) return;
     // куда в хранилище: в папку, в корень или под заметку (её папка дочерних)
     const intoVault = to === null || to.startsWith('d:') || to.startsWith('v:');
@@ -693,6 +696,7 @@ function Desktop() {
   useEffect(() => extApi.onOpen((files) => openExtRef.current(files)), []);
   /** «Открыть файл…»: .md с диска — правится на месте, в хранилище не переносится. */
   const openFiles = () => {
+    if (native.web()) return; // в браузере файлов с диска нет
     if (!extApi.canChoose()) return setVaultErr('Открыть файл из программы можно после её перезапуска. Пока — правой кнопкой по файлу в проводнике → «Открыть с помощью» → «База знаний»');
     void extApi.choose().then((files) => files.length && openExtRef.current(files));
   };
@@ -704,7 +708,7 @@ function Desktop() {
   /** Пункты меню «где этот файл»: показать в проводнике, скопировать путь. */
   const fileItems = (id: string): MenuItem[] => {
     const abs = absOf(id);
-    if (!abs) return [];
+    if (!abs || native.web()) return []; // в браузере файлов на диске нет
     return [
       { label: 'Показать в папке', icon: '📂', run: () => extApi.reveal(abs) },
       {
@@ -953,7 +957,7 @@ function Desktop() {
     );
   /** Переложить несколько — по очереди: файлы хранилища переезжают один за другим. */
   async function moveMany(items: Picked[], to: string | null) {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     setTreeSel(new Map());
     for (const x of items) await move(x.id, x.from, to);
   }
@@ -992,7 +996,7 @@ function Desktop() {
   }
   /** Меню выбранных (правая кнопка по одному из них или «что сделать» у полосы). */
   function selMenu(e: React.MouseEvent) {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     const items = picked();
     const at = { clientX: e.clientX, clientY: e.clientY };
     menu(e, [
@@ -1022,7 +1026,7 @@ function Desktop() {
     menu({ ...at, preventDefault() {}, stopPropagation() {} } as unknown as MouseEvent, items);
   }
   function treeMenu(e: React.MouseEvent, node: { id: string; folder: boolean; parent: string | null } | null) {
-    if (native.web()) return; // страница вычитки в браузере: заметки не создают, не переносят и не удаляют
+    if (native.reviewOnly()) return; // вычитка в браузере: заметки не создают, не переносят и не удаляют
     const at = { clientX: e.clientX, clientY: e.clientY };
     // правая кнопка по одному из выбранных — меню на всех; по другому пункту — выбор снимается
     if (node && treeSel.size > 1 && treeSel.has(node.id)) return selMenu(e);
@@ -1031,9 +1035,9 @@ function Desktop() {
       return menu(e, [
         { label: 'Новая заметка', icon: '✎', keys: 'Ctrl+N', run: () => createNote() },
         { label: 'Новая папка', icon: '📁', run: () => createFolder(null) },
-        'sep',
-        { label: 'Открыть файл .md с диска…', icon: '📂', keys: 'Ctrl+Shift+O', run: openFiles },
-        ...(vault.info
+        // в браузере ни файлов с диска, ни телефона
+        ...(native.web() ? [] : ['sep' as const, { label: 'Открыть файл .md с диска…', icon: '📂', keys: 'Ctrl+Shift+O', run: openFiles }]),
+        ...(vault.info && !native.web()
           ? [
               'sep' as const,
               {
@@ -1098,7 +1102,9 @@ function Desktop() {
         { label: 'Новая подпапка', icon: '📁', run: () => createFolder(n.id) },
         'sep',
         ...common,
-        ...(n.id.startsWith('d:')
+        ...(n.id.startsWith('d:') && native.web()
+          ? [] // в браузере телефона нет
+          : n.id.startsWith('d:')
           ? (() => {
               const dir = n.id.slice(2);
               const cur = phone.folders[dir];
@@ -1174,11 +1180,16 @@ function Desktop() {
       { label: 'Скопировать ссылку [[…]]', icon: '🔗', run: () => copyText(`[[${n.title}]]`), disabled: !n.title },
       ...fileItems(n.id),
       ...take,
-      {
-        label: hidden ? 'Показывать в Базе' : 'Спрятать из Базы',
-        icon: hidden ? '👁' : '🙈',
-        run: () => store.update(n.id, { inBase: hidden }),
-      },
+      // «служебное» — деление notedocal; в браузере его переключателя нет, спрятанное не вернуть
+      ...(native.web()
+        ? []
+        : [
+            {
+              label: hidden ? 'Показывать в Базе' : 'Спрятать из Базы',
+              icon: hidden ? '👁' : '🙈',
+              run: () => store.update(n.id, { inBase: hidden }),
+            },
+          ]),
       'sep',
       {
         label: 'Удалить',
@@ -1604,7 +1615,7 @@ function Desktop() {
                   </div>
                 );
               })}
-              {!native.web() && (
+              {!native.reviewOnly() && (
                 <button className="dk-icon dk-tab-new" title="Новая заметка в новой вкладке (Ctrl+Shift+N)" onClick={() => createNote(true)}>
                   ＋
                 </button>
@@ -1701,8 +1712,8 @@ function Desktop() {
                 ['tags', '#', 'Теги', selectedTags(sel).length],
               ] as [Rail, string, string, number, boolean?][]
             )
-              // вычитка в браузере: ни комментариев базы, ни ссылок, ни тегов
-              .filter(([id]) => !(native.web() && (id === 'comments' || id === 'links' || id === 'tags')))
+              // вычитка в браузере: ни комментариев базы, ни ссылок, ни тегов (в личной базе — есть)
+              .filter(([id]) => !(native.reviewOnly() && (id === 'comments' || id === 'links' || id === 'tags')))
               .map(([id, icon, label, n, quiet]) => (
               <button key={id} role="tab" aria-selected={rightTab === id} className={rightTab === id ? 'on' : ''} title={n > 0 ? `${label} · ${n}` : label} onClick={() => setRightTab(id)}>
                 <span className="dk-rail-ico">{icon}</span>
@@ -1724,6 +1735,8 @@ function Desktop() {
               <TagsPanel facets={facets} sel={sel} setSel={setSel} cards={cards} onCard={(tag) => {
                 const c = cards.get(tag.toLowerCase());
                 if (c) return go({ id: c.note.id });
+                // карточки тегов живут в облаке notedocal, а его в браузере нет
+                if (native.web()) return setVaultErr(`У тега «${tag}» нет карточки; завести её можно только в настольной «Базе»`);
                 // карточки тегов — в облаке: название — путь тега с «/», файлом такое не назвать
                 const now = Date.now();
                 const id = uid();
@@ -1905,10 +1918,8 @@ function Sidebar({
   return (
     <aside className="dk-left">
       {native.web() && (
-        // вход, ключ и имя запоминает страница вычитки (src/vychitka/main.tsx); кнопка просит её сменить
-        <button className="dk-vault" title="Стереть сохранённый вход и вернуться на экран входа" onClick={() => window.dispatchEvent(new Event('vychitka:settings'))}>
-          ⚙ Сменить хранилище или ключ
-        </button>
+        // хранилища, в которые входили в этом браузере, запоминает страница (src/vychitka/main.tsx)
+        <WebStoresButton />
       )}
       {native.available() && (
         <button className="dk-vault" title={vault.info?.path ?? 'Хранилище не выбрано'} onClick={vaultMenu}>
@@ -1935,7 +1946,7 @@ function Sidebar({
             if (e.key === 'Escape') setQ('');
           }}
         />
-        {!native.web() && (
+        {!native.reviewOnly() && (
           <button className="dk-icon" title="Новая заметка (Ctrl+N)" onClick={() => onCreate(null, 'note')}>
             ✎
           </button>
@@ -2062,6 +2073,29 @@ function Sidebar({
         {phoneBusy ? ` · 📱 ${phoneBusy}` : ''}
       </div>
     </aside>
+  );
+}
+
+/** Страница в браузере: какое хранилище открыто и куда ещё входили (их помнит src/vychitka/main.tsx). */
+function WebStoresButton() {
+  const menu = useMenu();
+  const st = native.webStores();
+  if (!st) return null;
+  return (
+    <button
+      className="dk-vault"
+      title="Хранилище: перейти в другое, где уже входили, или войти в новое"
+      onClick={(e) =>
+        menu(e, [
+          ...st.others.map((o) => ({ label: o.label, icon: '🗄', run: o.open })),
+          ...(st.others.length ? ['sep' as const] : []),
+          { label: 'Войти в другое хранилище…', icon: '＋', run: st.login },
+          ...(st.forget ? [{ label: 'Забыть это хранилище в этом браузере', icon: '✕', danger: true, run: st.forget }] : []),
+        ])
+      }
+    >
+      🗄 {st.current} ▾
+    </button>
   );
 }
 

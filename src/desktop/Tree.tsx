@@ -156,7 +156,7 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
   }, [t, openSet]);
   /** Щелчок по строке: с Ctrl — выбрать или снять, с Shift — выбрать подряд, иначе — как всегда. */
   const pick = (e: React.MouseEvent, id: string, parent: string | null, plain: () => void) => {
-    if (onSelect && !native.web() && (e.ctrlKey || e.metaKey)) {
+    if (onSelect && !native.reviewOnly() && (e.ctrlKey || e.metaKey)) {
       const next = new Map(selected);
       if (next.has(id)) next.delete(id);
       else next.set(id, parent);
@@ -164,7 +164,7 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
       setAnchor(id);
       return;
     }
-    if (onSelect && !native.web() && e.shiftKey) {
+    if (onSelect && !native.reviewOnly() && e.shiftKey) {
       const a = anchor ? rows.findIndex((r) => r.id === anchor) : -1;
       const b = rows.findIndex((r) => r.id === id && r.from === parent);
       if (a >= 0 && b >= 0) {
@@ -228,7 +228,7 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
         </div>
       )}
       <Items parent={null} depth={0} path={[]} ctx={ctx} />
-      {!native.web() && (
+      {!native.reviewOnly() && ( // вычитка в браузере: папок не заводят, ничего не переносят
       <div className="dk-tree-foot">
         <button className="link-btn small" onClick={() => onCreate(null, 'folder')}>
           ＋ папка
@@ -279,7 +279,7 @@ function Items({ parent, depth, path, ctx }: { parent: string | null; depth: num
             <div
               className={`dk-node dk-folder ${over === f.id ? 'drop' : ''} ${f.id === activeId ? 'on' : ''} ${selected?.has(f.id) ? 'sel' : ''}`}
               style={pad}
-              draggable={!native.web()}
+              draggable={!native.reviewOnly()}
               onDragStart={drag(f.id, parent)}
               onDragOver={dragOver(f.id)}
               onDragLeave={() => setOver((o) => (o === f.id ? null : o))}
@@ -291,7 +291,7 @@ function Items({ parent, depth, path, ctx }: { parent: string | null; depth: num
               <span className="dk-caret">{isOpen ? '▾' : '▸'}</span>
               <span className="dk-node-title">{f.title || 'Без названия'}</span>
               <span className="dk-node-count">{inner.items.length || ''}</span>
-              {!native.web() && (
+              {!native.reviewOnly() && (
               <span className="dk-node-acts" onClick={(e) => e.stopPropagation()}>
                 <button title="Новая заметка в этой папке" onClick={() => onCreate(f.id, 'note')}>
                   ＋
@@ -320,7 +320,7 @@ function Items({ parent, depth, path, ctx }: { parent: string | null; depth: num
           <div
             className={`dk-node dk-leaf ${n.id === activeId ? 'on' : ''} ${over === n.id ? 'drop' : ''} ${selected?.has(n.id) ? 'sel' : ''}`}
             style={pad}
-            draggable={!native.web()}
+            draggable={!native.reviewOnly()}
             onDragStart={drag(n.id, parent)}
             onDragOver={dragOver(n.id)}
             onDragLeave={() => setOver((o) => (o === n.id ? null : o))}

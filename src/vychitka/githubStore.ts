@@ -1,9 +1,14 @@
-// Хранилище страницы вычитки поверх REST API GitHub (или местного стенда, scripts/vychitka-stand.mjs).
+// Хранилище страницы «Базы» в браузере поверх REST API GitHub (или местного стенда, scripts/vychitka-stand.mjs).
 //
-// Общая папка — обычный репозиторий (docs/ВЫЧИТКА-ВЕБ.md): статьи лежат в папке из
-// `.вычитка/хранилище.json` (поле «статьи»), снимки круга правок — в `.вычитка/снимки/<статья без
-// .md>/` (до.md, после.md, замок). Страница видит только `.md` внутри папки статей; всё прочее в
-// репозитории (инструкции, слои, снимки) в дереве не показывается.
+// Режим решается при входе (open), один раз:
+//   • вычитка — в репозитории есть `.вычитка/хранилище.json` (docs/ВЫЧИТКА-ВЕБ.md): статьи лежат в папке
+//     из его поля «статьи», снимки круга правок — в `.вычитка/снимки/<статья без .md>/` (до.md, после.md,
+//     замок). Страница видит только `.md` внутри папки статей; всё прочее (инструкции, слои, снимки)
+//     в дереве не показывается. Создавать, переносить и удалять нельзя — только править текст.
+//   • личная база — признака нет (или в «хранилище» указана папка внутри: «владелец/название/папка»):
+//     видно всё дерево `.md` от корня, кроме служебного (части пути на точку, node_modules); пустые
+//     папки держит метка `.keep`. Перенос и удаление файла или целой папки — одной записью через Git
+//     Data API (новое дерево от base_tree, коммит, сдвиг ветки); удалённое — в корзину `.trash/` корня.
 //
 // Сеть берегут так: список — одно дерево (`git/trees?recursive=1`), у каждого файла там sha;
 // тексты кэшируются по sha (тот же sha — тот же текст, повторно не читается никогда). Состояние
@@ -15,12 +20,28 @@
 // Ключ: только в заголовке запроса. Он не попадает ни в адреса, ни в сообщения об ошибках, ни в консоль.
 // Без зависимостей от Qt и DOM (в тестах работает под Node: document/window проверяются на месте).
 
-import { StoreConflict, type Store, type StoreChanges, type StoreEntry, type StoreFile, type StoreReview } from './store.ts';
+import {
+  KEEP,
+  REVIEW_ONLY,
+  StoreConflict,
+  TRASH,
+  baseOf,
+  cleanPath,
+  dirOf,
+  freeName,
+  isService,
+  type Store,
+  type StoreChanges,
+  type StoreEntry,
+  type StoreFile,
+  type StoreMode,
+  type StoreReview,
+} from './store.ts';
 
 export interface GithubSettings {
   /** Адрес API; по умолчанию https://api.github.com (стенд — http://127.0.0.1:8787). */
   api?: string;
-  /** «владелец/название». */
+  /** «владелец/название»; для личной базы в папке репозитория — «владелец/название/папка/внутри». */
   repo: string;
   /** Ветка; по умолчанию main. */
   branch?: string;
@@ -28,6 +49,22 @@ export interface GithubSettings {
   key: string;
   /** Имя редактора — в сообщениях коммитов («Амина: правка — …»). */
   name: string;
+}
+
+/** «владелец/название[/папка/внутри]» → репозиторий и папка-корень (пусто — весь репозиторий). */
+export function parseRepo(value: string): { repo: string; root: string } {
+  const m = String(value ?? '').trim().replace(/\/+$/, '').match(/^([^/\s]+)\/([^/\s]+)(?:\/(.+))?$/);
+  if (!m) throw new Error('Хранилище пишется как «владелец/название», например avtor/vychitka (папка внутри — avtor/zametki/Амина)');
+  let root = '';
+  if (m[3]) {
+    try {
+      root = cleanPath(m[3]);
+    } catch {
+      throw new Error('Папка внутри хранилища записана неверно: части пути через «/», без «..»');
+    }
+    if (isService(root)) throw new Error('Служебную папку (на точку) открыть нельзя');
+  }
+  return { repo: `${m[1]}/${m[2]}`, root };
 }
 
 export interface GithubOptions {
@@ -42,6 +79,17 @@ const LOCK_TTL = 30 * 60 * 1000; // замок старше получаса н�
 const SNAP = '.вычитка/снимки/';
 const MARK = '.вычитка/хранилище.json';
 const PAR = 6; // сколько файлов читать одновременно
+/** sha пустого файла в git (метка `.keep`). */
+const EMPTY_BLOB = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+
+/** Одно изменение записи через Git Data API: sha — содержимое (тот же blob — перенос), null — убрать. */
+interface Change {
+  path: string;
+  sha: string | null;
+  size?: number;
+  /** Откуда переехал (то же содержимое): время правки — прежнее. */
+  from?: string;
+}
 
 interface Meta {
   sha: string;
@@ -54,7 +102,6 @@ interface Resp {
 }
 
 const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
-const dirOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const stem = (p: string) => p.replace(/\.md$/i, '');
 const nameOf = (p: string) => stem(p.slice(p.lastIndexOf('/') + 1));
 
@@ -75,8 +122,10 @@ export function toBase64(text: string): string {
 
 export class GithubStore implements Store {
   readonly title: string;
-  /** Папка статей внутри репозитория («статьи»). */
-  readonly articles: string;
+  /** Режим страницы: вычитка (есть `.вычитка/хранилище.json`) или личная база. */
+  readonly mode: StoreMode;
+  /** Корень страницы в репозитории: папка статей (вычитка), папка личной базы или '' — весь репозиторий. */
+  readonly root: string;
   status: LinkStatus = 'ok';
 
   private readonly api: string;
@@ -101,37 +150,56 @@ export class GithubStore implements Store {
   private polling: Promise<void> | null = null;
   private lastPoll = 0;
   private offDom: (() => void) | undefined;
+  /** Сколько записей сейчас в пути (не GET): перед уходом со страницы их дожидаются. */
+  private writing = 0;
 
-  private constructor(s: GithubSettings, articles: string, opts: GithubOptions) {
+  private constructor(s: GithubSettings, place: { repo: string; root: string; mode: StoreMode }, opts: GithubOptions) {
     this.api = (s.api || 'https://api.github.com').replace(/\/+$/, '');
-    this.repo = s.repo.trim();
+    this.repo = place.repo;
     this.branch = (s.branch || 'main').trim();
     this.key = s.key.trim();
     this.who = s.name.trim() || 'Вычитка';
-    this.articles = articles;
+    this.root = place.root;
+    this.mode = place.mode;
     this.pollMs = opts.pollMs ?? 20000;
-    this.title = this.repo;
+    this.title = place.mode === 'base' && place.root ? `${place.repo}/${place.root}` : place.repo;
   }
 
-  /** Войти: одно дерево и чтение `.вычитка/хранилище.json`. Ошибка — по-русски, готовая к показу. */
+  /** Прежнее имя корня: папка статей общей папки вычитки. */
+  get articles(): string {
+    return this.root;
+  }
+
+  /** Войти: одно дерево и (если есть) чтение `.вычитка/хранилище.json` — по нему решается режим.
+   *  Ошибка — по-русски, готовая к показу. */
   static async open(s: GithubSettings, opts: GithubOptions = {}): Promise<GithubStore> {
-    if (!/^[^/\s]+\/[^/\s]+$/.test(s.repo.trim())) throw new Error('Хранилище пишется как «владелец/название», например avtor/vychitka');
+    const { repo, root } = parseRepo(s.repo);
     if (!s.key.trim()) throw new Error('Не указан ключ');
     // заголовок запроса принимает только латиницу и знаки; иначе браузер оборвал бы запрос, и это выглядело бы как «нет связи»
     if (!/^[\x21-\x7e]+$/.test(s.key.trim())) throw new Error('Ключ не подошёл: в нём есть пробелы или не латинские буквы — вставьте его заново, целиком.');
-    const probe = new GithubStore(s, '', opts);
+    const probe = new GithubStore(s, { repo, root: '', mode: 'review' }, opts);
     await probe.fetchTree();
-    const mark = probe.meta.get(MARK);
-    if (!mark) throw new Error('Это не общая папка вычитки: в ней нет файла .вычитка/хранилище.json');
-    let cfg: unknown;
-    try {
-      cfg = JSON.parse((await probe.fetchText(MARK)) ?? '');
-    } catch {
-      throw new Error('Файл .вычитка/хранилище.json не читается — это не общая папка вычитки');
+    let place: { repo: string; root: string; mode: StoreMode };
+    if (root) {
+      // личная база папкой в репозитории (в том числе в общей папке вычитки)
+      if (![...probe.meta.keys()].some((p) => p.startsWith(root + '/'))) {
+        throw new Error(`В хранилище нет папки «${root}». Проверьте, как она написана: большие и маленькие буквы различаются.`);
+      }
+      place = { repo, root, mode: 'base' };
+    } else if (probe.meta.has(MARK)) {
+      let cfg: unknown;
+      try {
+        cfg = JSON.parse((await probe.fetchText(MARK)) ?? '');
+      } catch {
+        throw new Error('Файл .вычитка/хранилище.json не читается — это не общая папка вычитки');
+      }
+      const dir = String((cfg as { статьи?: unknown })?.статьи ?? '').replace(/^\/+|\/+$/g, '');
+      if (!dir || dir.split('/').some((x) => x === '..' || x === '.' || x === '')) throw new Error('В .вычитка/хранилище.json не указана папка статей (поле «статьи»)');
+      place = { repo, root: dir, mode: 'review' };
+    } else {
+      place = { repo, root: '', mode: 'base' };
     }
-    const dir = String((cfg as { статьи?: unknown })?.статьи ?? '').replace(/^\/+|\/+$/g, '');
-    if (!dir || dir.split('/').some((x) => x === '..' || x === '.' || x === '')) throw new Error('В .вычитка/хранилище.json не указана папка статей (поле «статьи»)');
-    const store = new GithubStore(s, dir, opts);
+    const store = new GithubStore(s, place, opts);
     store.meta = probe.meta;
     store.texts = probe.texts;
     store.clock = probe.clock;
@@ -152,7 +220,27 @@ export class GithubStore implements Store {
     return () => void this.watchers.delete(cb);
   }
 
+  /** Дождаться, пока свои записи дойдут (перед переходом в другое хранилище); не дольше ms. */
+  async idle(ms = 5000): Promise<void> {
+    const end = Date.now() + ms;
+    let calm = 0;
+    while (Date.now() < end && calm < 2) {
+      await new Promise((r) => setTimeout(r, 120));
+      calm = this.writing ? 0 : calm + 1;
+    }
+  }
+
   private async call(method: string, path: string, body?: unknown, accept = 'application/vnd.github+json'): Promise<Resp> {
+    if (method === 'GET') return this.request(method, path, body, accept);
+    this.writing++;
+    try {
+      return await this.request(method, path, body, accept);
+    } finally {
+      this.writing--;
+    }
+  }
+
+  private async request(method: string, path: string, body: unknown, accept: string): Promise<Resp> {
     let r: Response;
     try {
       r = await fetch(`${this.api}/repos/${this.repo}/${path}`, {
@@ -192,6 +280,7 @@ export class GithubStore implements Store {
   private async fetchTree(): Promise<{ changed: string[]; removed: string[] }> {
     const seq0 = this.seq;
     const r = await this.call('GET', `git/trees/${encodeURIComponent(this.branch)}?recursive=1`);
+    if (r.status === 409) throw new Error('Хранилище пустое: заведите в нём на GitHub хотя бы один файл (например, README) и войдите снова.');
     if (r.status !== 200) this.fail(r);
     if (r.json?.truncated) throw new Error('Хранилище слишком большое для страницы: дерево файлов пришло не целиком.');
     const next = new Map<string, { sha: string; size: number }>();
@@ -261,25 +350,48 @@ export class GithubStore implements Store {
 
   // ── Store ───────────────────────────────────────────────────────────────────────────────────
 
-  private fullOf = (rel: string) => `${this.articles}/${rel}`;
-  private articleRels(): string[] {
-    const pre = this.articles + '/';
-    return [...this.meta.keys()].filter((p) => p.startsWith(pre) && /\.md$/i.test(p)).map((p) => p.slice(pre.length)).sort();
+  /** Путь в репозитории ← путь страницы (от корня). */
+  private fullOf = (rel: string) => (this.root ? `${this.root}/${rel}` : rel);
+  /** Путь страницы ← путь в репозитории (лежащий внутри корня). */
+  private relOf = (full: string) => (this.root ? full.slice(this.root.length + 1) : full);
+  private inRoot = (full: string) => !this.root || full.startsWith(this.root + '/');
+  /** Файл, который видит страница: .md внутри корня; в личной базе — кроме служебного. */
+  private isPage(full: string): boolean {
+    if (!this.inRoot(full) || !/\.md$/i.test(full)) return false;
+    return this.mode === 'review' || !isService(this.relOf(full));
+  }
+  /** Личная база: папка, которую держит метка `.keep` (путь от корня), иначе null. */
+  private keepDir(full: string): string | null {
+    if (this.mode !== 'base' || !this.inRoot(full) || baseOf(full) !== KEEP) return null;
+    const d = dirOf(this.relOf(full));
+    return d && !isService(d) ? d : null;
+  }
+  private pageRels(): string[] {
+    return [...this.meta.keys()].filter((p) => this.isPage(p)).map(this.relOf).sort();
   }
   private entryOf(rel: string): StoreEntry {
     const m = this.meta.get(this.fullOf(rel))!;
     return { path: rel, kind: 'md', version: m.sha, mtime: m.mtime, size: m.size };
   }
-  private dirsOf(rels: string[]): Set<string> {
+  /** Папки страницы: над видимыми файлами и (в личной базе) пустые, с меткой `.keep`. */
+  private dirsNow(): Set<string> {
     const d = new Set<string>();
-    for (const p of rels) for (let x = dirOf(p); x; x = dirOf(x)) d.add(x);
+    const add = (x: string) => {
+      for (; x; x = dirOf(x)) d.add(x);
+    };
+    for (const p of this.meta.keys()) {
+      if (this.isPage(p)) add(dirOf(this.relOf(p)));
+      else {
+        const k = this.keepDir(p);
+        if (k) add(k);
+      }
+    }
     return d;
   }
 
   async list(): Promise<StoreEntry[]> {
     await this.fetchTree();
-    const rels = this.articleRels();
-    return [...[...this.dirsOf(rels)].sort().map((path) => ({ path, kind: 'dir' as const })), ...rels.map((p) => this.entryOf(p))];
+    return [...[...this.dirsNow()].sort().map((path) => ({ path, kind: 'dir' as const })), ...this.pageRels().map((p) => this.entryOf(p))];
   }
 
   async read(paths: string[]): Promise<Record<string, StoreFile>> {
@@ -322,11 +434,134 @@ export class GithubStore implements Store {
     return { version: sha, mtime };
   }
 
+  // ── личная база: перенос, удаление, папки ────────────────────────────────────────────────────
+
+  private needBase() {
+    if (this.mode !== 'base') throw new Error(REVIEW_ONLY);
+  }
+
+  /** Одна запись из нескольких изменений (Git Data API): вершина ветки → её коммит → его дерево
+   *  целиком; plan по этому свежему дереву даёт изменения (или бросает: «уже есть», конфликт) —
+   *  новое дерево от base_tree, коммит с родителем-вершиной, сдвиг ветки без force. Ветку успели
+   *  сдвинуть (422/409) — всё заново со свежего дерева, до трёх раз; потом StoreConflict.
+   *  Свои изменения сразу ложатся в кэш дерева, и опрос не примет их за чужие. */
+  private async commitTree(plan: (files: Map<string, { sha: string; size: number }>) => { message: string; changes: Change[] }): Promise<void> {
+    const ref = enc(`heads/${this.branch}`);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r1 = await this.call('GET', `git/ref/${ref}`);
+      if (r1.status !== 200) this.fail(r1);
+      const head = String(r1.json?.object?.sha ?? '');
+      const r2 = await this.call('GET', `git/commits/${head}`);
+      if (r2.status !== 200) this.fail(r2);
+      const baseTree = String(r2.json?.tree?.sha ?? '');
+      const r3 = await this.call('GET', `git/trees/${baseTree}?recursive=1`);
+      if (r3.status !== 200) this.fail(r3);
+      if (r3.json?.truncated) throw new Error('Хранилище слишком большое для страницы: дерево файлов пришло не целиком.');
+      const files = new Map<string, { sha: string; size: number }>();
+      for (const e of r3.json?.tree ?? []) if (e.type === 'blob') files.set(e.path, { sha: e.sha, size: e.size ?? 0 });
+      const { message, changes } = plan(files);
+      if (!changes.length) return;
+      const r4 = await this.call('POST', 'git/trees', {
+        base_tree: baseTree,
+        // пустую метку — содержимым: такого blob в хранилище может ещё не быть
+        tree: changes.map((c) => (c.sha === EMPTY_BLOB ? { path: c.path, mode: '100644', type: 'blob', content: '' } : { path: c.path, mode: '100644', type: 'blob', sha: c.sha })),
+      });
+      if (r4.status !== 201 && r4.status !== 200) this.fail(r4);
+      const r5 = await this.call('POST', 'git/commits', { message, tree: String(r4.json?.sha ?? ''), parents: [head] });
+      if (r5.status !== 201 && r5.status !== 200) this.fail(r5);
+      const r6 = await this.call('PATCH', `git/refs/${ref}`, { sha: String(r5.json?.sha ?? ''), force: false });
+      if (r6.status === 409 || r6.status === 422) continue; // ветку сдвинули между чтением и записью — заново
+      if (r6.status !== 200) this.fail(r6);
+      // время переехавших — прежнее (содержимое то же), считать до того, как старые пути уйдут из кэша
+      const was = new Map(changes.map((c) => [c.path, c.from ? this.meta.get(c.from) : undefined]));
+      for (const c of changes) {
+        this.touched.set(c.path, ++this.seq);
+        if (c.sha === null) this.meta.delete(c.path);
+      }
+      for (const c of changes) {
+        if (c.sha === null) continue;
+        const old = was.get(c.path);
+        this.meta.set(c.path, { sha: c.sha, size: c.size ?? 0, mtime: old && old.sha === c.sha ? old.mtime : ++this.clock });
+        if (c.sha === EMPTY_BLOB) this.texts.set(EMPTY_BLOB, '');
+      }
+      return;
+    }
+    throw new StoreConflict('Хранилище в это время меняли в другом месте — повторите через минуту');
+  }
+
+  /** Папка, откуда ушли (не корень), осталась бы без файлов — метка `.keep`: в git пустых папок нет,
+   *  а у papka.py папка остаётся на месте. */
+  private keepParent(from: string, files: Map<string, unknown>, changes: Change[]) {
+    const parent = dirOf(from);
+    if (!parent || parent === this.root || !this.inRoot(parent)) return;
+    const gone = new Set(changes.filter((c) => c.sha === null).map((c) => c.path));
+    const pre = parent + '/';
+    if ([...files.keys()].some((p) => p.startsWith(pre) && !gone.has(p))) return;
+    if (changes.some((c) => c.sha !== null && c.path.startsWith(pre))) return;
+    changes.push({ path: pre + KEEP, sha: EMPTY_BLOB, size: 0 });
+  }
+
+  async move(from: string, to: string): Promise<void> {
+    this.needBase();
+    from = cleanPath(from);
+    to = cleanPath(to);
+    if (to === from || to.startsWith(from + '/')) throw new Error('Папку нельзя положить в саму себя');
+    const F = this.fullOf(from);
+    const T = this.fullOf(to);
+    await this.commitTree((files) => {
+      const src = [...files].filter(([p]) => p === F || p.startsWith(F + '/'));
+      if (!src.length) throw new StoreConflict(`«${baseOf(from)}» уже нет — его убрали или переложили в другом месте. Обновите страницу (F5).`);
+      if ([...files.keys()].some((p) => p === T || p.startsWith(T + '/'))) throw new Error(`уже есть: ${to}`);
+      const changes: Change[] = [];
+      for (const [p, m] of src) changes.push({ path: p, sha: null }, { path: T + p.slice(F.length), sha: m.sha, size: m.size, from: p });
+      this.keepParent(F, files, changes);
+      const same = dirOf(from) === dirOf(to);
+      return { message: `${this.who}: ${same ? 'переименование' : 'перенос'} — ${baseOf(from)} → ${same ? baseOf(to) : to}`, changes };
+    });
+  }
+
+  async remove(path: string): Promise<void> {
+    this.needBase();
+    path = cleanPath(path);
+    const P = this.fullOf(path);
+    const trash = this.fullOf(TRASH);
+    await this.commitTree((files) => {
+      const src = [...files].filter(([p]) => p === P || p.startsWith(P + '/'));
+      const changes: Change[] = src.map(([p]) => ({ path: p, sha: null }));
+      if (!src.length) return { message: '', changes };
+      // есть что спасать — в корзину; пустая папка (одна метка) — просто убрать
+      const real = src.some(([p]) => baseOf(p) !== KEEP);
+      if (real) {
+        const name = freeName(baseOf(path), (c) => [...files.keys()].some((p) => p === `${trash}/${c}` || p.startsWith(`${trash}/${c}/`)));
+        for (const [p, m] of src) changes.push({ path: `${trash}/${name}${p.slice(P.length)}`, sha: m.sha, size: m.size });
+      }
+      this.keepParent(P, files, changes);
+      return { message: `${this.who}: ${real ? 'в корзину' : 'убрана пустая папка'} — ${baseOf(path)}`, changes };
+    });
+  }
+
+  async mkdir(path: string): Promise<void> {
+    this.needBase();
+    path = cleanPath(path);
+    const P = this.fullOf(path);
+    if (this.meta.has(P)) throw new Error(`уже есть файл: ${path}`);
+    if ([...this.meta.keys()].some((p) => p.startsWith(P + '/'))) return; // папка уже есть
+    const keep = `${P}/${KEEP}`;
+    const r = await this.call('PUT', `contents/${enc(keep)}`, { message: `${this.who}: папка — ${baseOf(path)}`, content: '', branch: this.branch });
+    if (r.status === 409 || r.status === 422) return; // метку уже завели в другом месте — папка есть
+    if (r.status !== 200 && r.status !== 201) this.fail(r);
+    const sha = String(r.json?.content?.sha ?? EMPTY_BLOB);
+    this.touched.set(keep, ++this.seq);
+    this.texts.set(sha, '');
+    this.meta.set(keep, { sha, size: 0, mtime: ++this.clock });
+  }
+
   // ── вычитка: снимки круга ─────────────────────────────────────────────────────────────────────
 
   private snap = (rel: string, file: string) => `${SNAP}${stem(rel)}/${file}`;
 
   async getReview(path: string): Promise<StoreReview | null> {
+    if (this.mode !== 'review') return null; // в личной базе снимков круга нет
     const names = ['до.md', 'после.md', 'замок'].map((f) => this.snap(path, f));
     if (!names.some((p) => this.meta.has(p))) return null;
     const [before, after, lock] = await Promise.all(names.map((p) => (this.meta.has(p) ? this.fetchText(p) : Promise.resolve(null))));
@@ -335,6 +570,7 @@ export class GithubStore implements Store {
   }
 
   async putReviewBefore(path: string, was: string, before: string): Promise<void> {
+    if (this.mode !== 'review') throw new StoreConflict('В личной базе снимков вычитки нет');
     const p = this.snap(path, 'до.md');
     const m = this.meta.get(p);
     if (!m) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
@@ -350,6 +586,7 @@ export class GithubStore implements Store {
   }
 
   async dropReviewBefore(path: string): Promise<void> {
+    if (this.mode !== 'review') return;
     const p = this.snap(path, 'до.md');
     const m = this.meta.get(p);
     if (!m) return;
@@ -366,13 +603,12 @@ export class GithubStore implements Store {
 
   // ── опрос изменений ───────────────────────────────────────────────────────────────────────────
 
-  /** Один опрос дерева: что изменилось в папке статей — сообщить подписчикам. Ошибки сети не бросает
+  /** Один опрос дерева: что изменилось в видимой части — сообщить подписчикам. Ошибки сети не бросает
    *  (состояние «нет связи», повтор при следующем опросе). */
   poll(): Promise<void> {
     if (this.polling) return this.polling;
     this.lastPoll = Date.now();
-    const rels0 = this.articleRels();
-    const dirs0 = this.dirsOf(rels0);
+    const dirs0 = this.dirsNow();
     this.polling = (async () => {
       let d: { changed: string[]; removed: string[] };
       try {
@@ -380,14 +616,14 @@ export class GithubStore implements Store {
       } catch {
         return; // состояние уже выставлено в call()
       }
-      const pre = this.articles + '/';
-      const isArt = (p: string) => p.startsWith(pre) && /\.md$/i.test(p);
-      const changed = d.changed.filter(isArt).map((p) => this.entryOf(p.slice(pre.length)));
-      const removed = d.removed.filter(isArt).map((p) => p.slice(pre.length));
-      if (!changed.length && !removed.length) return;
-      const dirs1 = this.dirsOf(this.articleRels());
-      for (const x of dirs1) if (!dirs0.has(x)) changed.unshift({ path: x, kind: 'dir' });
-      for (const x of dirs0) if (!dirs1.has(x)) removed.push(x);
+      const changed = d.changed.filter((p) => this.isPage(p)).map((p) => this.entryOf(this.relOf(p)));
+      const removed = d.removed.filter((p) => this.isPage(p)).map(this.relOf);
+      const dirs1 = this.dirsNow();
+      const born = [...dirs1].filter((x) => !dirs0.has(x)).sort();
+      const gone = [...dirs0].filter((x) => !dirs1.has(x));
+      if (!changed.length && !removed.length && !born.length && !gone.length) return;
+      changed.unshift(...born.map((path) => ({ path, kind: 'dir' as const })));
+      removed.push(...gone);
       for (const cb of this.subs) cb({ changed, removed });
     })().finally(() => {
       this.polling = null;

@@ -65,9 +65,25 @@ export type VoiceEvent =
   | { event: 'error'; message: string };
 
 let link: QtLink | null = null;
-/** Страница вычитки в обычном браузере (src/vychitka): связь есть, но окна Qt нет — голос,
- *  кнопки Claude, вложения и орфография скрыты. В настоящем окне всегда false. */
+/** Страница «Базы» в обычном браузере (src/vychitka): связь есть, но окна Qt нет — голос,
+ *  кнопки Claude, вложения, телефон, облако notedocal и орфография скрыты. В настоящем окне false. */
 let webOnly = false;
+/** Та же страница в режиме «только вычитка» (общая папка вычитки): создавать, переносить, удалять,
+ *  заводить папки, теги, ссылки и свойства нельзя. Решает хранилище при входе (src/vychitka). */
+let reviewMode = false;
+let webStores: WebStores | null = null;
+
+/** Хранилища, в которые входили в этом браузере (страница в браузере): кнопка слева вверху. */
+export interface WebStores {
+  /** Как назвать открытое: «Мои заметки · amina/zametki». */
+  current: string;
+  /** Другие, куда уже входили: переход — перезагрузкой страницы. */
+  others: { label: string; open: () => void }[];
+  /** Войти в другое (экран входа). */
+  login: () => void;
+  /** Забыть открытое в этом браузере (вместе с ключом) и вернуться на экран входа; у примера нет. */
+  forget?: () => void;
+}
 const vaultListeners = new Set<(c: VaultChanges) => void>();
 
 /** Хранилище-папка (окно, papka.py). */
@@ -104,10 +120,13 @@ const parse = <T,>(s: string): T | null => {
   }
 };
 
-/** Окно подключилось (./bridge.ts). `opts.web` — веб-замена окна (src/vychitka/webLink.ts). */
-export function attachNative(l: QtLink, opts?: { web?: boolean }) {
+/** Окно подключилось (./bridge.ts). `opts.web` — веб-замена окна (src/vychitka/webLink.ts),
+ *  `opts.reviewOnly` — её режим «только вычитка», `opts.stores` — переключатель хранилищ. */
+export function attachNative(l: QtLink, opts?: { web?: boolean; reviewOnly?: boolean; stores?: WebStores }) {
   link = l;
   webOnly = !!opts?.web;
+  reviewMode = webOnly && !!opts?.reviewOnly;
+  webStores = webOnly ? (opts?.stores ?? null) : null;
   l.voiceEvent.connect((s) => {
     const e = parse<VoiceEvent>(s);
     if (e) for (const cb of voiceListeners) cb(e);
@@ -355,8 +374,12 @@ export const native = {
   available: () => !!link && !webOnly,
   /** Есть связь с файлами хранилища (окно Qt или веб-замена). */
   linked: () => !!link,
-  /** Страница вычитки в браузере: моста notedocal нет (bridge.ts не подключается). */
+  /** Страница в браузере (src/vychitka): моста notedocal, телефона, голоса и Claude нет. */
   web: () => webOnly,
+  /** Страница в браузере в режиме «только вычитка»: правится один текст статьи. В личной базе и в окне — false. */
+  reviewOnly: () => reviewMode,
+  /** Переключатель хранилищ страницы в браузере; null — в окне и в примере. */
+  webStores: () => webStores,
   voice: (cmd: { op: 'start'; id: string; lang: string; mic: string } | { op: 'mic'; mic: string } | { op: 'pause' | 'resume' | 'stop' }) =>
     link?.voice(JSON.stringify(cmd)),
   /** Орфография слова: ok — верно (или словаря нет), иначе варианты. Окно молчит 400 мс — «верно». */

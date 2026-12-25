@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Syncable } from '../types';
 
+/** Как ключ называется в localStorage на самом деле (по умолчанию — как есть). */
+let keyOf = (key: string) => key;
+/** Страница «Базы» в браузере держит несколько хранилищ на одном адресе: вкладки и раскрытые папки
+ *  у каждого свои (src/vychitka/main.tsx). Звать до первой отрисовки. */
+export function scopeLocalKeys(map: (key: string) => string) {
+  keyOf = map;
+}
+
 /**
  * Состояние, синхронизированное с localStorage.
  * Данные хранятся прямо на устройстве — без сервера и регистрации.
  */
-export function useLocalStorage<T>(key: string, initial: T) {
+export function useLocalStorage<T>(name: string, initial: T) {
+  const key = keyOf(name);
   const [value, setValue] = useState<T>(() => {
     try {
       const raw = localStorage.getItem(key);

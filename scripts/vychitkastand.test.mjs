@@ -206,3 +206,84 @@ test('на стенд ходит страница так же, как на GitHu
   assert.equal((await put(b, 'правка второго\n')).status, 409);
   assert.equal(Buffer.from((await read()).content, 'base64').toString(), 'правка первого читателя\n');
 });
+
+// ── Git Data API: запись одним коммитом (перенос и удаление папок в личной базе) ─────────────────
+
+/** Вершина ветки → её дерево: { head, tree, files: путь → sha }. */
+async function headOf(api) {
+  const ref = await (await api('git/ref/heads/main')).json();
+  const commit = await (await api(`git/commits/${ref.object.sha}`)).json();
+  const tree = await (await api(`git/trees/${commit.tree.sha}?recursive=1`)).json();
+  return { head: ref.object.sha, tree: commit.tree.sha, files: new Map(tree.tree.filter((e) => e.type === 'blob').map((e) => [e.path, e.sha])) };
+}
+
+test('git: перенос папки, удаление и новый пустой файл — одним коммитом; папка на диске разложена', async (t) => {
+  const { dir, api } = await stand(t);
+  const before = readFileSync(join(dir, ...ART.split('/')));
+  const h = await headOf(api);
+  assert.match(h.head, /^[0-9a-f]{40}$/);
+  assert.equal(h.files.get(ART), blobSha(before));
+  const tree = await api('git/trees', {
+    method: 'POST',
+    body: {
+      base_tree: h.tree,
+      tree: [
+        { path: ART, mode: '100644', type: 'blob', sha: null },
+        { path: 'статьи/Перенесено/Можно ли проклинать грешника.md', mode: '100644', type: 'blob', sha: h.files.get(ART) },
+        { path: 'статьи/Марьям/О намерении.md', mode: '100644', type: 'blob', sha: null },
+        { path: 'статьи/Пустая/.keep', mode: '100644', type: 'blob', content: '' },
+      ],
+    },
+  });
+  assert.equal(tree.status, 201);
+  const tsha = (await tree.json()).sha;
+  const commit = await api('git/commits', { method: 'POST', body: { message: 'перенос', tree: tsha, parents: [h.head] } });
+  assert.equal(commit.status, 201);
+  const c = await commit.json();
+  assert.equal(c.tree.sha, tsha);
+  // до сдвига ветки папка не тронута
+  assert.ok(existsSync(join(dir, ...ART.split('/'))));
+  const patch = await api('git/refs/heads/main', { method: 'PATCH', body: { sha: c.sha, force: false } });
+  assert.equal(patch.status, 200);
+  assert.equal((await patch.json()).object.sha, c.sha);
+  assert.ok(!existsSync(join(dir, ...ART.split('/'))));
+  assert.ok(!existsSync(join(dir, 'статьи', 'Марьям')), 'опустевшая папка убрана, как в git');
+  assert.ok(readFileSync(join(dir, 'статьи', 'Перенесено', 'Можно ли проклинать грешника.md')).equals(before), 'байт в байт, арабский цел');
+  assert.equal(readFileSync(join(dir, 'статьи', 'Пустая', '.keep'), 'utf8'), '');
+  // вершина теперь — этот коммит
+  assert.equal((await headOf(api)).head, c.sha);
+});
+
+test('git: сдвиг ветки не «вперёд» (папку успели поправить) — 422, папка не тронута; неизвестный blob — 422', async (t) => {
+  const { dir, api } = await stand(t);
+  const h = await headOf(api);
+  const tsha = (await (await api('git/trees', { method: 'POST', body: { base_tree: h.tree, tree: [{ path: ART, mode: '100644', type: 'blob', sha: null }] } })).json()).sha;
+  const c = await (await api('git/commits', { method: 'POST', body: { message: 'удалить', tree: tsha, parents: [h.head] } })).json();
+  writeFileSync(join(dir, 'статьи', 'Марьям', 'О намерении.md'), 'правка ИИ мимо API\n'); // новая вершина
+  const r = await api('git/refs/heads/main', { method: 'PATCH', body: { sha: c.sha, force: false } });
+  assert.equal(r.status, 422);
+  assert.match((await r.json()).message, /fast forward/);
+  assert.ok(existsSync(join(dir, ...ART.split('/'))));
+  assert.equal(readFileSync(join(dir, 'статьи', 'Марьям', 'О намерении.md'), 'utf8'), 'правка ИИ мимо API\n');
+  const bad = await api('git/trees', { method: 'POST', body: { base_tree: h.tree, tree: [{ path: 'x.md', mode: '100644', type: 'blob', sha: 'f'.repeat(40) }] } });
+  assert.equal(bad.status, 422);
+  const both = await api('git/trees', { method: 'POST', body: { base_tree: h.tree, tree: [{ path: 'x.md', mode: '100644', type: 'blob', sha: h.files.get(ART), content: 'x' }] } });
+  assert.equal(both.status, 422);
+  // путь с «..» и .git — отказ
+  for (const p of ['../взлом.md', 'статьи/.git/x']) {
+    const r2 = await api('git/trees', { method: 'POST', body: { base_tree: h.tree, tree: [{ path: p, mode: '100644', type: 'blob', content: 'x' }] } });
+    assert.ok([403, 422].includes(r2.status), `${p} → ${r2.status}`);
+  }
+  // неизвестный коммит и ветка без heads/ — нет
+  assert.equal((await api('git/commits/' + '0'.repeat(40))).status, 404);
+  assert.equal((await api('git/ref/main')).status, 404);
+});
+
+test('git: запросы Git Data API тоже требуют ключ; CORS пропускает POST и PATCH', async (t) => {
+  const { s } = await stand(t);
+  assert.equal((await fetch(`${s.url}/repos/о/р/git/ref/heads/main`)).status, 401);
+  assert.equal((await fetch(`${s.url}/repos/о/р/git/trees`, { method: 'POST', body: '{}' })).status, 401);
+  const pre = await fetch(`${s.url}/repos/о/р/git/refs/heads/main`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'PATCH' } });
+  assert.match(pre.headers.get('access-control-allow-methods'), /PATCH/);
+  assert.match(pre.headers.get('access-control-allow-methods'), /POST/);
+});

@@ -60,10 +60,15 @@ test('вход: ключ с кириллицей или пробелом вну�
   await assert.rejects(GithubStore.open({ ...settings, key: 'ключ с пробелом' }), (e) => /Ключ не подошёл/.test(e.message) && !e.message.includes('ключ с пробелом'));
 });
 
-test('вход: не общая папка (нет .вычитка/хранилище.json) — так и сказано', async (t) => {
+test('вход: есть .вычитка/хранилище.json — режим вычитки; нет — личная база всего репозитория', async (t) => {
   const { dir, settings } = await env(t);
+  const review = await GithubStore.open(settings, { pollMs: 0 });
+  assert.equal(review.mode, 'review');
   rmSync(join(dir, '.вычитка'), { recursive: true });
-  await assert.rejects(GithubStore.open(settings), /не общая папка вычитки/);
+  const base = await GithubStore.open(settings, { pollMs: 0 });
+  assert.equal(base.mode, 'base');
+  assert.equal(base.root, '');
+  assert.equal(base.title, 'any/any');
 });
 
 test('вход: «владелец/название» проверяется до сети', async (t) => {
@@ -293,4 +298,192 @@ test('веб-замена окна: изменение со стороны пр�
   assert.deepEqual(await call('vaultRead', JSON.stringify([ART])), { [ART]: 'чужая правка' });
   // страница спрашивает путь с названием хранилища впереди
   assert.deepEqual(await call('reviewState', `${st.title}/${ART}`), { lock: false, before: 'ДО', after: null });
+});
+
+// ── личная база ─────────────────────────────────────────────────────────────────────────────────
+
+const NOTE = 'Идеи/Про намерение.md';
+const AR = '## Цитата\n\nقَالَ رَسُولُ اللَّهِ ﷺ: «إِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ»\n';
+
+/** Стенд над личной базой: свои файлы, без признака вычитки. */
+async function envBase(t, files, repo = 'any/any') {
+  const dir = join(mkdtempSync(join(tmpdir(), 'ghbase-test-')), 'база');
+  made.push(dirname(dir));
+  for (const [rel, text] of Object.entries(files)) put(dir, rel, text);
+  const s = await startStand({ dir, port: 0 });
+  t.after(() => s.close());
+  const settings = { api: s.url, repo, key: 'test', name: 'Марьям' };
+  const st = await GithubStore.open(settings, { pollMs: 0 });
+  t.after(() => st.dispose());
+  return { dir, s, settings, st };
+}
+const baseFiles = () => ({
+  [NOTE]: AR,
+  'Входящие.md': 'просто заметка\n',
+  'README.md': '# мои заметки\n',
+  'Пустая/.keep': '',
+  '.obsidian/app.json': '{}',
+  '.trash/Старое.md': 'старое',
+  'Идеи/картинка.png': 'png',
+});
+/** Считать запросы к API по методу и пути (без ключа). */
+function spy(t) {
+  const real = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = (u, i) => (seen.push(`${i?.method ?? 'GET'} ${String(u).replace(/^https?:\/\/[^/]+\/repos\/[^/]+\/[^/]+\//, '').replace(/\?.*$/, '')}`), real(u, i));
+  t.after(() => (globalThis.fetch = real));
+  return seen;
+}
+
+test('личная база: видно всё .md, кроме служебного; пустая папка с .keep — в дереве, сама метка — нет', async (t) => {
+  const { st } = await envBase(t, baseFiles());
+  assert.equal(st.mode, 'base');
+  const list = await st.list();
+  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Идеи', 'Пустая']);
+  assert.deepEqual(list.filter((e) => e.kind === 'md').map((e) => e.path), ['README.md', 'Входящие.md', NOTE].sort());
+  assert.equal(await st.getReview(NOTE), null, 'снимков вычитки в личной базе нет');
+});
+
+test('личная база в папке репозитория: «владелец/название/папка» — корень там; нет такой папки — понятная ошибка', async (t) => {
+  const { st, settings } = await envBase(t, { 'заметки/Амина/Мысль.md': 'мысль', 'заметки/Марьям/Чужое.md': 'чужое', '.вычитка/хранилище.json': '{"версия":1,"статьи":"статьи"}' }, 'any/any/заметки/Амина');
+  assert.equal(st.mode, 'base', 'папка указана — личная база, даже в общей папке вычитки');
+  assert.equal(st.title, 'any/any/заметки/Амина');
+  assert.deepEqual((await st.list()).map((e) => e.path), ['Мысль.md']);
+  await assert.rejects(GithubStore.open({ ...settings, repo: 'any/any/заметки/Нет' }), /нет папки «заметки\/Нет»/);
+  await assert.rejects(GithubStore.open({ ...settings, repo: 'any/any/../x' }), /записана неверно/);
+  await assert.rejects(GithubStore.open({ ...settings, repo: 'any/any/.вычитка' }), /Служебную/);
+});
+
+test('личная база: перенос файла — одной записью (один коммит и один сдвиг ветки), байт в байт, версия та же', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  const f = (await st.read([NOTE]))[NOTE];
+  const seen = spy(t);
+  await st.move(NOTE, 'Пустая/Про намерение.md');
+  assert.equal(seen.filter((x) => x === 'POST git/commits').length, 1);
+  assert.equal(seen.filter((x) => x.startsWith('PATCH git/refs/')).length, 1);
+  assert.ok(!existsSync(join(dir, NOTE)));
+  assert.equal(readFileSync(join(dir, 'Пустая', 'Про намерение.md'), 'utf8'), AR);
+  // «Идеи» осталась (как папка у papka.py): в ней картинка, метка не нужна
+  assert.ok(existsSync(join(dir, 'Идеи', 'картинка.png')) && !existsSync(join(dir, 'Идеи', '.keep')));
+  const list = await st.list();
+  assert.ok(list.some((e) => e.path === 'Пустая/Про намерение.md' && e.version === f.version));
+  // правка на новом месте — от той же версии, без конфликта
+  await st.write('Пустая/Про намерение.md', AR + 'ещё\n', f.version);
+  assert.equal(readFileSync(join(dir, 'Пустая', 'Про намерение.md'), 'utf8'), AR + 'ещё\n');
+});
+
+test('личная база: перенос папки целиком; папка, откуда ушло последнее, остаётся (метка .keep)', async (t) => {
+  const { dir, st } = await envBase(t, { 'А/Б/один.md': '1', 'А/Б/два.md': '2', 'А/Б/В/три.md': '3' });
+  await st.list();
+  await st.move('А/Б', 'Г/Б');
+  assert.equal(readFileSync(join(dir, 'Г', 'Б', 'В', 'три.md'), 'utf8'), '3');
+  assert.ok(!existsSync(join(dir, 'А', 'Б')));
+  assert.equal(readFileSync(join(dir, 'А', '.keep'), 'utf8'), '', 'А осталась пустой папкой');
+  const list = await st.list();
+  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['А', 'Г', 'Г/Б', 'Г/Б/В']);
+  await assert.rejects(st.move('Г', 'Г/внутрь'), /в саму себя/);
+});
+
+test('личная база: перенос на занятое место — «уже есть», исчезнувшего — StoreConflict; ничего не тронуто', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  await st.list();
+  await assert.rejects(st.move(NOTE, 'Входящие.md'), /уже есть: Входящие\.md/);
+  rmSync(join(dir, 'Входящие.md')); // убрали в другом месте, страница ещё не знает
+  await assert.rejects(st.move('Входящие.md', 'Идеи/Входящие.md'), StoreConflict);
+  assert.equal(readFileSync(join(dir, NOTE), 'utf8'), AR);
+});
+
+test('личная база: ветку сдвинули между чтением и записью — запись повторяется со свежего дерева, чужая правка цела', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  await st.list();
+  const real = globalThis.fetch;
+  const patches = [];
+  globalThis.fetch = async (u, i) => {
+    // перед первым сдвигом ветки — «чужая» правка мимо страницы
+    if (i?.method === 'PATCH' && !patches.length) writeFileSync(join(dir, 'README.md'), '# правка в другом месте\n');
+    const r = await real(u, i);
+    if (i?.method === 'PATCH') patches.push(r.status);
+    return r;
+  };
+  t.after(() => (globalThis.fetch = real));
+  await st.move(NOTE, 'Идеи/Переименовано.md');
+  assert.deepEqual(patches, [422, 200], 'первый сдвиг отвергнут, второй — со свежего дерева');
+  assert.equal(readFileSync(join(dir, 'Идеи', 'Переименовано.md'), 'utf8'), AR);
+  assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), '# правка в другом месте\n');
+});
+
+test('личная база: удаление — в корзину .trash (свободное имя), пустая папка — совсем; служебное не видно', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  put(dir, 'Старое.md', 'ещё одно старое');
+  await st.list();
+  await st.remove('Старое.md');
+  assert.equal(readFileSync(join(dir, '.trash', 'Старое (2).md'), 'utf8'), 'ещё одно старое', 'занятое имя в корзине — «(2)», как у papka.py');
+  await st.remove('Идеи');
+  assert.equal(readFileSync(join(dir, '.trash', 'Идеи', 'Про намерение.md'), 'utf8'), AR);
+  assert.ok(existsSync(join(dir, '.trash', 'Идеи', 'картинка.png')), 'папка — со всем, что в ней');
+  await st.remove('Пустая');
+  assert.ok(!existsSync(join(dir, 'Пустая')) && !existsSync(join(dir, '.trash', 'Пустая')), 'пустую папку не в корзину, а совсем');
+  await st.remove('нет/такого.md'); // нечего убирать — молча
+  const list = await st.list();
+  assert.deepEqual(list.map((e) => e.path), ['README.md', 'Входящие.md']);
+});
+
+test('личная база: папка — меткой .keep, видна сразу и после входа заново; уже есть — ничего', async (t) => {
+  const { dir, st, settings } = await envBase(t, baseFiles());
+  await st.list();
+  await st.mkdir('Новая/Вложенная');
+  assert.equal(readFileSync(join(dir, 'Новая', 'Вложенная', '.keep'), 'utf8'), '');
+  assert.ok((await st.list()).some((e) => e.kind === 'dir' && e.path === 'Новая/Вложенная'));
+  const seen = spy(t);
+  await st.mkdir('Идеи'); // уже есть — без записи
+  assert.equal(seen.filter((x) => !x.startsWith('GET')).length, 0);
+  await assert.rejects(st.mkdir('Входящие.md'), /уже есть файл/);
+  const again = await GithubStore.open(settings, { pollMs: 0 });
+  t.after(() => again.dispose());
+  assert.ok((await again.list()).some((e) => e.kind === 'dir' && e.path === 'Новая/Вложенная'));
+});
+
+test('личная база: опрос приносит чужие новые, изменённые, удалённые файлы и пустые папки; свои — нет', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  await st.list();
+  const events = [];
+  st.subscribe((c) => events.push(c));
+  put(dir, 'Со стороны/Новая.md', 'пришла');
+  put(dir, 'Папка со стороны/.keep', '');
+  put(dir, '.obsidian/workspace.json', '{}'); // служебное — не событие
+  rmSync(join(dir, 'Входящие.md'));
+  await st.poll();
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].changed.map((e) => e.path).sort(), ['Папка со стороны', 'Со стороны', 'Со стороны/Новая.md'].sort());
+  assert.deepEqual(events[0].removed, ['Входящие.md']);
+  await st.move(NOTE, 'Со стороны/Моё.md');
+  await st.remove('README.md');
+  await st.mkdir('Своя');
+  await st.poll();
+  assert.equal(events.length, 1, 'свои перенос, удаление и папка опросом не приходят');
+});
+
+test('вычитка: перенос, удаление и папки — отказ; файлы не тронуты', async (t) => {
+  const { dir, open } = await env(t);
+  const st = await open();
+  await assert.rejects(st.move(ART, 'Амина/Другое.md'), /режиме вычитки/);
+  await assert.rejects(st.remove(ART), /режиме вычитки/);
+  await assert.rejects(st.mkdir('Новая'), /режиме вычитки/);
+  assert.ok(existsSync(onDisk(dir, ART)));
+});
+
+test('веб-замена окна в личной базе: vaultMove/vaultDelete/vaultMkdir отвечают как papka.py, правка после переноса — без отказа', async (t) => {
+  const { dir, st } = await envBase(t, baseFiles());
+  const link = createWebLink(st);
+  const call = (name, ...a) => new Promise((r) => link[name](...a, (s) => r(JSON.parse(s))));
+  await call('vaultScan');
+  await call('vaultRead', JSON.stringify([NOTE]));
+  assert.deepEqual(await call('vaultMove', JSON.stringify({ from: NOTE, to: 'Идеи/Новое имя.md' })), { ok: true });
+  assert.ok(typeof (await call('vaultWrite', JSON.stringify({ path: 'Идеи/Новое имя.md', text: AR + 'правка\n' }))).mtime === 'number');
+  assert.equal(readFileSync(join(dir, 'Идеи', 'Новое имя.md'), 'utf8'), AR + 'правка\n');
+  assert.match((await call('vaultMove', JSON.stringify({ from: 'Идеи/Новое имя.md', to: 'Входящие.md' }))).error, /уже есть/);
+  assert.deepEqual(await call('vaultMkdir', 'Папка'), { ok: true });
+  assert.deepEqual(await call('vaultDelete', 'Идеи/Новое имя.md'), { ok: true });
+  assert.ok(existsSync(join(dir, '.trash', 'Новое имя.md')));
+  assert.deepEqual(await call('reviewState', `${st.title}/Входящие.md`), { lock: false, before: null, after: null });
 });

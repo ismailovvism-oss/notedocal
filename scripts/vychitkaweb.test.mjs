@@ -116,3 +116,77 @@ test('демо: статья посреди круга — три учтённы
     assert.ok(s.includes('[^1]: аль-Бухари, № 6105.'));
   }
 });
+
+// ── личная база (MemoryStore mode: 'base') ──────────────────────────────────────────────────────
+
+const AR = 'قَالَ رَسُولُ اللَّهِ ﷺ: «إِنَّمَا الْأَعْمَالُ بِالنِّيَّاتِ»\n';
+const mkBase = () =>
+  new MemoryStore('Мои заметки', {
+    mode: 'base',
+    files: { 'Идеи/один.md': AR, 'два.md': 'второй', '.trash/один.md': 'давно удалённое' },
+    dirs: ['Пустая'],
+  });
+
+test('MemoryStore по умолчанию — режим вычитки; демо — тоже', () => {
+  assert.equal(mk().mode, 'review');
+  assert.equal(demoStore().mode, 'review');
+  assert.equal(mkBase().mode, 'base');
+});
+
+test('личная база: служебное (.trash) не видно, пустые папки видны', async () => {
+  const list = await call(createWebLink(mkBase()), 'vaultScan');
+  assert.deepEqual(list.map((e) => e.path), ['Идеи', 'Пустая', 'Идеи/один.md', 'два.md']);
+});
+
+test('личная база: vaultMove — {ok}; на занятое место — «уже есть»; версия едет с файлом, правка на новом месте без отказа', async () => {
+  const store = mkBase();
+  const link = createWebLink(store);
+  await call(link, 'vaultRead', JSON.stringify(['Идеи/один.md']));
+  assert.deepEqual(await call(link, 'vaultMove', JSON.stringify({ from: 'Идеи/один.md', to: 'Пустая/один.md' })), { ok: true });
+  assert.match((await call(link, 'vaultMove', JSON.stringify({ from: 'два.md', to: 'Пустая/один.md' }))).error, /уже есть: Пустая\/один\.md/);
+  assert.ok((await call(link, 'vaultMove', JSON.stringify({ from: 'нет.md', to: 'куда.md' }))).error);
+  const w = await call(link, 'vaultWrite', JSON.stringify({ path: 'Пустая/один.md', text: AR + 'правка\n' }));
+  assert.ok(!w.error, w.error);
+  const got = await call(link, 'vaultRead', JSON.stringify(['Пустая/один.md', 'Идеи/один.md']));
+  assert.deepEqual(got, { 'Пустая/один.md': AR + 'правка\n' });
+  // папка, откуда ушло последнее, осталась (как у papka.py)
+  assert.ok((await call(link, 'vaultScan')).some((e) => e.kind === 'dir' && e.path === 'Идеи'));
+});
+
+test('личная база: перенос папки со всем содержимым; в саму себя — отказ', async () => {
+  const link = createWebLink(mkBase());
+  assert.deepEqual(await call(link, 'vaultMove', JSON.stringify({ from: 'Идеи', to: 'Пустая/Идеи' })), { ok: true });
+  assert.deepEqual((await call(link, 'vaultScan')).map((e) => e.path), ['Пустая', 'Пустая/Идеи', 'Пустая/Идеи/один.md', 'два.md']);
+  assert.ok((await call(link, 'vaultMove', JSON.stringify({ from: 'Пустая', to: 'Пустая/внутри' }))).error);
+});
+
+test('личная база: vaultDelete — в корзину со свободным именем (не видно в дереве), пустая папка — совсем', async () => {
+  const store = mkBase();
+  const link = createWebLink(store);
+  assert.deepEqual(await call(link, 'vaultDelete', 'Идеи/один.md'), { ok: true });
+  assert.deepEqual(await call(link, 'vaultDelete', 'Пустая'), { ok: true });
+  assert.deepEqual((await call(link, 'vaultScan')).map((e) => e.path), ['Идеи', 'два.md']);
+  // в корзине: прежнее и только что удалённое — под именем «(2)»; арабский цел
+  const trash = await store.read(['.trash/один.md', '.trash/один (2).md']);
+  assert.equal(trash['.trash/один.md'].text, 'давно удалённое');
+  assert.equal(trash['.trash/один (2).md'].text, AR);
+});
+
+test('личная база: vaultMkdir — {ok}, папка видна; поверх файла — отказ', async () => {
+  const link = createWebLink(mkBase());
+  assert.deepEqual(await call(link, 'vaultMkdir', 'Новая/Вложенная'), { ok: true });
+  const dirs = (await call(link, 'vaultScan')).filter((e) => e.kind === 'dir').map((e) => e.path);
+  assert.deepEqual(dirs, ['Идеи', 'Новая', 'Новая/Вложенная', 'Пустая']);
+  assert.ok((await call(link, 'vaultMkdir', 'два.md')).error);
+});
+
+test('личная база: создать заметку, переименовать, удалить — путь страницы (vaultWrite + vaultMove + vaultDelete)', async () => {
+  const link = createWebLink(mkBase());
+  assert.ok(!(await call(link, 'vaultWrite', JSON.stringify({ path: 'Пустая/Без названия.md', text: '' }))).error);
+  assert.deepEqual(await call(link, 'vaultMove', JSON.stringify({ from: 'Пустая/Без названия.md', to: 'Пустая/Мысль.md' })), { ok: true });
+  assert.ok(!(await call(link, 'vaultWrite', JSON.stringify({ path: 'Пустая/Мысль.md', text: 'текст [[два]] #тема\n' }))).error);
+  assert.deepEqual(await call(link, 'vaultRead', JSON.stringify(['Пустая/Мысль.md'])), { 'Пустая/Мысль.md': 'текст [[два]] #тема\n' });
+  assert.deepEqual(await call(link, 'vaultDelete', 'Пустая/Мысль.md'), { ok: true });
+  assert.ok(!(await call(link, 'vaultScan')).some((e) => e.path === 'Пустая/Мысль.md'));
+  assert.deepEqual(await call(link, 'reviewState', 'Мои заметки/два.md'), { lock: false, before: null, after: null });
+});
