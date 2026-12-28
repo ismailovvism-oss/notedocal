@@ -6,6 +6,7 @@
 //
 //   node scripts/vychitka-stand.mjs посеять <папка>          создать демо-общую папку (если пуста)
 //   node scripts/vychitka-stand.mjs <папка> [--порт 8787] [--токен test]   запустить стенд
+//   Firestore и вход (вычитка под учётной записью Google) — на том же адресе, в памяти (ниже).
 //   (одно и то же: node scripts/vychitka-stand.mjs <папка> --посеять)
 //
 // Слушает только 127.0.0.1. Каждый запрос — с заголовком `Authorization: Bearer test`, иначе 401.
@@ -337,15 +338,271 @@ function deleteContents(root, parts, body) {
   return { content: null, commit: { sha: blobSha(Buffer.from(body.sha + body.message)), message: body.message } };
 }
 
+// ── Подделка Firestore REST и securetoken (вычитка под учётной записью Google) ─────────────────
+//
+// Нужное подмножество (docs/ВЫЧИТКА-FIREBASE.md): список коллекции (pageSize, pageToken, маска), чтение
+// документа, PATCH и DELETE с предусловиями currentDocument.updateTime / exists, documents:batchGet,
+// documents:commit (атомарно), runQuery с фильтром по полю (GREATER_THAN_OR_EQUAL и др.) и select.
+// Правила — как у проекта: вошедший видит только users/{свой uid}/…. Вход — POST /v1/token
+// (как securetoken.googleapis.com): известный refresh token → ID token на час. Всё в памяти стенда.
+// Ошибки — как у Firestore: { error: { code, message, status } }; предусловие exists=false на
+// существующем — 409 ALREADY_EXISTS, exists=true на отсутствующем — 404 NOT_FOUND, updateTime не тот —
+// 400 FAILED_PRECONDITION. Чтения считаются (reads) — тесты проверяют, что опрос бережёт их.
+
+/** Учётные записи стенда: Амина подключена (есть читатель.json), Марьям — ещё нет. */
+export const STAND_USERS = [
+  { rt: 'test-rt', uid: 'stand-amina', email: 'amina@example.test', name: 'Амина', connected: true },
+  { rt: 'test-rt-2', uid: 'stand-maryam', email: 'maryam@example.test', name: 'Марьям', connected: false },
+];
+
+const fsErr = (status, code, message) => Object.assign(new HttpError(status, message), { fsCode: code });
+
+/** Время Firestore: RFC 3339 с микросекундами, строго растёт. */
+function clockUs() {
+  let last = 0;
+  return () => {
+    let us = Date.now() * 1000;
+    if (us <= last) us = last + 1;
+    last = us;
+    return new Date(Math.floor(us / 1000)).toISOString().slice(0, -1) + String(us % 1000).padStart(3, '0') + 'Z';
+  };
+}
+
+/** Часть адреса после /documents → части пути. Как у Google: %2F внутри части не раскрывается. */
+const segsOf = (raw) =>
+  raw
+    .split('/')
+    .filter((x) => x !== '')
+    .map((s) => {
+      try {
+        return decodeURIComponent(s.replace(/%2F/gi, '%252F'));
+      } catch {
+        throw fsErr(400, 'INVALID_ARGUMENT', 'Bad path encoding');
+      }
+    });
+
+export function firestoreState({ seed: doSeed = true, tokenTtl = 3600 } = {}) {
+  const docs = new Map(); // 'users/uid/coll/id' → { fields, createTime, updateTime }
+  const ids = new Map(); // ID token → { uid, exp }
+  const users = new Map(STAND_USERS.map((u) => [u.rt, { ...u }]));
+  const stamp = clockUs();
+  const counter = { reads: 0, n: 0 };
+  let project = 'notedocal';
+  const nameOf = (key) => `projects/${project}/databases/(default)/documents/${key}`;
+  const keyOf = (uid, coll, path) => `users/${uid}/${coll}/${encodeURIComponent(path)}`;
+
+  const view = (key, d, mask) => {
+    const fields = mask ? Object.fromEntries(Object.entries(d.fields).filter(([k]) => mask.includes(k))) : d.fields;
+    return { name: nameOf(key), fields, createTime: d.createTime, updateTime: d.updateTime };
+  };
+  const allow = (uid, segs) => {
+    if (segs[0] !== 'users' || segs[1] !== uid) throw fsErr(403, 'PERMISSION_DENIED', 'Missing or insufficient permissions.');
+  };
+  /** Предусловие против текущего состояния. */
+  const check = (key, pre) => {
+    if (!pre) return;
+    const d = docs.get(key);
+    if (pre.exists === false && d) throw fsErr(409, 'ALREADY_EXISTS', `Document already exists: ${nameOf(key)}`);
+    if (pre.exists === true && !d) throw fsErr(404, 'NOT_FOUND', `No document to update: ${nameOf(key)}`);
+    if (pre.updateTime !== undefined && (!d || d.updateTime !== pre.updateTime)) throw fsErr(400, 'FAILED_PRECONDITION', 'the stored version does not match the required base version.');
+  };
+  const preFromQuery = (q) => {
+    const ut = q.get('currentDocument.updateTime');
+    const ex = q.get('currentDocument.exists');
+    return ut !== null ? { updateTime: ut } : ex !== null ? { exists: ex === 'true' } : null;
+  };
+  /** Имя документа из тела (batchGet, commit) → ключ; id в имени — как есть. */
+  const keyFromName = (uid, name) => {
+    const prefix = `projects/${project}/databases/(default)/documents/`;
+    if (typeof name !== 'string' || !name.startsWith(prefix)) throw fsErr(400, 'INVALID_ARGUMENT', `bad document name: ${name}`);
+    const key = name.slice(prefix.length);
+    const segs = key.split('/');
+    if (segs.length % 2 !== 0 || segs.some((s) => !s)) throw fsErr(400, 'INVALID_ARGUMENT', `bad document name: ${name}`);
+    allow(uid, segs);
+    return key;
+  };
+  const fieldsOk = (f) => {
+    if (!f || typeof f !== 'object') throw fsErr(400, 'INVALID_ARGUMENT', 'fields required');
+    return f;
+  };
+  const valueOf = (v) => (v?.integerValue !== undefined ? Number(v.integerValue) : v?.doubleValue ?? v?.stringValue ?? v?.booleanValue ?? null);
+  const cmp = { GREATER_THAN_OR_EQUAL: (a, b) => a >= b, GREATER_THAN: (a, b) => a > b, LESS_THAN: (a, b) => a < b, LESS_THAN_OR_EQUAL: (a, b) => a <= b, EQUAL: (a, b) => a === b };
+
+  const api = {
+    get project() {
+      return project;
+    },
+    get reads() {
+      return counter.reads;
+    },
+    resetReads: () => void (counter.reads = 0),
+    /** Записать файл мимо правил (как мост автора через Admin SDK). Ответ — новая версия. */
+    put(uid, coll, path, text, { by = 'мост', mtime = Date.now() } = {}) {
+      const key = keyOf(uid, coll, path);
+      const t = stamp();
+      const old = docs.get(key);
+      docs.set(key, { fields: { path: { stringValue: path }, text: { stringValue: text }, mtime: { integerValue: String(mtime) }, by: { stringValue: by } }, createTime: old?.createTime ?? t, updateTime: t });
+      return t;
+    },
+    /** Файл как есть: { text, version, by, mtime } или null. */
+    get(uid, coll, path) {
+      const d = docs.get(keyOf(uid, coll, path));
+      return d ? { text: d.fields.text?.stringValue, version: d.updateTime, by: d.fields.by?.stringValue, mtime: Number(d.fields.mtime?.integerValue ?? 0) } : null;
+    },
+    remove: (uid, coll, path) => void docs.delete(keyOf(uid, coll, path)),
+    /** Пути коллекции. */
+    paths: (uid, coll) =>
+      [...docs.keys()]
+        .filter((k) => k.startsWith(`users/${uid}/${coll}/`) && k.split('/').length === 4)
+        .map((k) => docs.get(k).fields.path?.stringValue)
+        .sort(),
+    /** Отозвать refresh token (и выданные по нему ID token). */
+    revoke(rt) {
+      const u = users.get(rt);
+      users.delete(rt);
+      if (u) for (const [k, v] of ids) if (v.uid === u.uid) ids.delete(k);
+    },
+    /** Все выданные ID token — просрочены (проверка обновления). */
+    expireTokens: () => void ids.clear(),
+
+    /** POST /v1/token (securetoken). */
+    token(form) {
+      const p = new URLSearchParams(form);
+      if (p.get('grant_type') !== 'refresh_token') throw fsErr(400, 'INVALID_ARGUMENT', 'INVALID_GRANT_TYPE');
+      const u = users.get(p.get('refresh_token') ?? '');
+      if (!u) throw fsErr(400, 'INVALID_ARGUMENT', 'INVALID_REFRESH_TOKEN');
+      // как у Firebase — JWT (без подписи): из него страница берёт почту вошедшего
+      const exp = Date.now() + tokenTtl * 1000;
+      const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+      const id = `${part({ alg: 'none', typ: 'JWT' })}.${part({ user_id: u.uid, sub: u.uid, email: u.email, exp: Math.floor(exp / 1000), n: ++counter.n })}.stand`;
+      ids.set(id, { uid: u.uid, exp });
+      return { access_token: id, expires_in: String(tokenTtl), token_type: 'Bearer', refresh_token: u.rt, id_token: id, user_id: u.uid, project_id: '0' };
+    },
+    /** Кто вошёл по заголовку; нет заголовка — 403 (как правила без входа), чужой/просроченный — 401. */
+    whoIs(auth) {
+      if (!auth) throw fsErr(403, 'PERMISSION_DENIED', 'Missing or insufficient permissions.');
+      const t = ids.get(String(auth).replace(/^Bearer\s+/i, ''));
+      if (!t || t.exp < Date.now()) throw fsErr(401, 'UNAUTHENTICATED', 'Request had invalid authentication credentials.');
+      return t.uid;
+    },
+
+    /** Запрос к /v1/projects/{p}/databases/(default)/documents{rest}. */
+    handle(method, proj, rest, query, body, uid) {
+      project = proj;
+      const colon = rest.match(/^(.*):(batchGet|commit|runQuery)$/);
+      if (colon) {
+        const [, parentRaw, op] = colon;
+        if (method !== 'POST') throw fsErr(404, 'NOT_FOUND', 'Not Found');
+        if (op === 'batchGet') {
+          const mask = Array.isArray(body?.mask?.fieldPaths) ? body.mask.fieldPaths : null;
+          const names = Array.isArray(body?.documents) ? body.documents : [];
+          const readTime = stamp();
+          counter.reads += names.length;
+          return names.map((n) => {
+            const key = keyFromName(uid, n);
+            const d = docs.get(key);
+            return d ? { found: view(key, d, mask), readTime } : { missing: n, readTime };
+          });
+        }
+        if (op === 'commit') {
+          const writes = Array.isArray(body?.writes) ? body.writes : [];
+          const plan = writes.map((w) => {
+            const del = typeof w.delete === 'string';
+            const key = keyFromName(uid, del ? w.delete : w.update?.name);
+            return { key, del, fields: del ? null : fieldsOk(w.update.fields), pre: w.currentDocument ?? null };
+          });
+          if (new Set(plan.map((p) => p.key)).size !== plan.length) throw fsErr(400, 'INVALID_ARGUMENT', 'A document cannot be written because it exists in the same transaction more than once.');
+          for (const p of plan) check(p.key, p.pre); // все предусловия — до записи: всё или ничего
+          const t = stamp();
+          for (const p of plan) {
+            if (p.del) docs.delete(p.key);
+            else docs.set(p.key, { fields: p.fields, createTime: docs.get(p.key)?.createTime ?? t, updateTime: t });
+          }
+          return { writeResults: plan.map((p) => (p.del ? {} : { updateTime: t })), commitTime: t };
+        }
+        // runQuery: родитель — users/{uid}, коллекция — from[0].collectionId
+        const parent = segsOf(parentRaw);
+        allow(uid, parent);
+        const q = body?.structuredQuery ?? {};
+        const coll = q.from?.[0]?.collectionId;
+        if (typeof coll !== 'string' || parent.length !== 2) throw fsErr(400, 'INVALID_ARGUMENT', 'bad query');
+        const f = q.where?.fieldFilter;
+        const test = f ? cmp[f.op] : null;
+        if (f && !test) throw fsErr(400, 'INVALID_ARGUMENT', `стенд не знает оператор ${f.op}`);
+        const mask = Array.isArray(q.select?.fields) ? q.select.fields.map((x) => x.fieldPath) : null;
+        const pre = `users/${parent[1]}/${coll}/`;
+        const hits = [...docs]
+          .filter(([k]) => k.startsWith(pre) && !k.slice(pre.length).includes('/'))
+          .filter(([, d]) => !f || (d.fields[f.field?.fieldPath] !== undefined && test(valueOf(d.fields[f.field.fieldPath]), valueOf(f.value))))
+          .sort(([a], [b]) => (a < b ? -1 : 1));
+        counter.reads += Math.max(1, hits.length);
+        const readTime = stamp();
+        return hits.length ? hits.map(([k, d]) => ({ document: view(k, d, mask), readTime })) : [{ readTime }];
+      }
+      const segs = segsOf(rest);
+      allow(uid, segs);
+      if (segs.length === 3 && method === 'GET') {
+        // список коллекции: по id, постранично
+        const pre = segs.join('/') + '/';
+        const all = [...docs.keys()].filter((k) => k.startsWith(pre) && !k.slice(pre.length).includes('/')).sort();
+        const size = Math.min(Math.max(Number(query.get('pageSize')) || 100, 1), 300);
+        const from = Number(query.get('pageToken') || 0) || 0;
+        const page = all.slice(from, from + size);
+        const mask = query.getAll('mask.fieldPaths');
+        counter.reads += Math.max(1, page.length);
+        return { documents: page.map((k) => view(k, docs.get(k), mask.length ? mask : null)), ...(from + size < all.length ? { nextPageToken: String(from + size) } : {}) };
+      }
+      if (segs.length !== 4) throw fsErr(400, 'INVALID_ARGUMENT', 'стенд знает только users/{uid}/{коллекция}/{документ}');
+      const key = segs.join('/');
+      if (method === 'GET') {
+        counter.reads++;
+        const d = docs.get(key);
+        if (!d) throw fsErr(404, 'NOT_FOUND', `Document "${nameOf(key)}" not found.`);
+        return view(key, d, query.getAll('mask.fieldPaths').length ? query.getAll('mask.fieldPaths') : null);
+      }
+      if (method === 'PATCH') {
+        const fields = fieldsOk(body?.fields);
+        check(key, preFromQuery(query));
+        const t = stamp();
+        const d = { fields, createTime: docs.get(key)?.createTime ?? t, updateTime: t };
+        docs.set(key, d);
+        return view(key, d, null);
+      }
+      if (method === 'DELETE') {
+        check(key, preFromQuery(query));
+        docs.delete(key);
+        return {};
+      }
+      throw fsErr(404, 'NOT_FOUND', 'Not Found');
+    },
+  };
+
+  if (doSeed) {
+    for (const u of STAND_USERS) {
+      if (u.connected) {
+        api.put(u.uid, 'vychitka', '.вычитка/читатель.json', JSON.stringify({ имя: u.name }, null, 2) + '\n');
+        api.put(u.uid, 'vychitka', 'статьи/Можно ли проклинать грешника.md', DEMO_ARTICLE);
+        api.put(u.uid, 'vychitka', 'AGENTS.md', '# Вычитка (стенд)\n\nКоманды — node вычитка.mjs без слов.\n');
+      }
+      api.put(u.uid, 'zametki', 'О намерении.md', DEMO_NOTE);
+      api.put(u.uid, 'zametki', 'Входящие/Первая заметка.md', '# Первая заметка\n\nПроба личной базы.\n');
+    }
+  }
+  return api;
+}
+
 // ── Сервер ─────────────────────────────────────────────────────────────────────────────────────
 
 const ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+const FS_PATH = /^\/v1\/projects\/([^/]+)\/databases\/(?:\(default\)|%28default%29)\/documents(.*)$/;
 
-/** Запустить стенд над папкой. port 0 — любой свободный. Возвращает { server, port, url, close }. */
-export function startStand({ dir, port = 8787, token = 'test' }) {
+/** Запустить стенд над папкой. port 0 — любой свободный. Возвращает { server, port, url, close, firestore }.
+ *  firestore — подделка Firestore (в памяти, с демо-учётными записями STAND_USERS). */
+export function startStand({ dir, port = 8787, token = 'test', firestore: fsOpts = {} }) {
   const root = resolve(dir);
   if (!existsSync(root)) throw new Error(`нет папки: ${root}`);
   const git = gitState(root);
+  const fs = firestoreState(fsOpts);
   const server = createServer((req, res) => {
     const origin = req.headers.origin;
     const send = (status, json) => {
@@ -369,8 +626,44 @@ export function startStand({ dir, port = 8787, token = 'test' }) {
         res.writeHead(204, h);
         return res.end();
       }
-      if (req.headers.authorization !== `Bearer ${token}`) return send(401, { message: 'Bad credentials' });
       const url = new URL(req.url, 'http://127.0.0.1');
+      // вход (securetoken) и Firestore — свои пути, свой вход и свои ответы об ошибках
+      const fsm = url.pathname.match(FS_PATH);
+      if (fsm || (url.pathname === '/v1/token' && req.method === 'POST')) {
+        const sendFs = (e) => {
+          if (e instanceof HttpError) {
+            const code = e.fsCode ?? (e.status === 404 ? 'NOT_FOUND' : 'INVALID_ARGUMENT');
+            // ошибка входа у securetoken — в поле message (как у Google: INVALID_REFRESH_TOKEN)
+            return send(e.status, { error: { code: e.status, message: e.message, status: code } });
+          }
+          send(500, { error: { code: 500, message: String(e?.message || e), status: 'INTERNAL' } });
+        };
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('error', () => {});
+        req.on('end', () => {
+          try {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (!fsm) return send(200, fs.token(raw));
+            let body = {};
+            if (raw) {
+              try {
+                body = JSON.parse(raw);
+              } catch {
+                throw fsErr(400, 'INVALID_ARGUMENT', 'Invalid JSON payload received.');
+              }
+            }
+            const uid = fs.whoIs(req.headers.authorization);
+            // путь — сырой (без раскрытия %XX): части раскрываются по одной
+            const rawPath = req.url.split('?')[0].match(FS_PATH)[2];
+            send(200, fs.handle(req.method, fsm[1], rawPath, url.searchParams, body, uid));
+          } catch (e) {
+            sendFs(e);
+          }
+        });
+        return;
+      }
+      if (req.headers.authorization !== `Bearer ${token}`) return send(401, { message: 'Bad credentials' });
       const m = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/(git\/trees|git\/commits|git\/refs?|contents)(?:\/(.*))?$/);
       if (!m) return send(404, { message: 'Not Found' });
       const [, , , kind, rest = ''] = m;
@@ -428,7 +721,7 @@ export function startStand({ dir, port = 8787, token = 'test' }) {
     server.once('error', bad);
     server.listen(port, '127.0.0.1', () => {
       const p = server.address().port;
-      ok({ server, port: p, url: `http://127.0.0.1:${p}`, close: () => new Promise((r) => (server.close(r), server.closeAllConnections?.())) });
+      ok({ server, port: p, url: `http://127.0.0.1:${p}`, firestore: fs, close: () => new Promise((r) => (server.close(r), server.closeAllConnections?.())) });
     });
   });
 }
@@ -466,5 +759,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     console.error(`Не запустился: ${e.message}`);
     process.exit(1);
   });
-  console.log(`Стенд GitHub API: ${s.url}  (папка ${resolve(dir)}, ключ «Bearer ${token}»)\nВ странице: репозиторий any/any, адрес API ${s.url}. Остановить — Ctrl+C.`);
+  console.log(
+    `Стенд GitHub API: ${s.url}  (папка ${resolve(dir)}, ключ «Bearer ${token}»)\nВ странице: репозиторий any/any, адрес API ${s.url}.\n` +
+      `Firestore и вход (в памяти): страница ?api=${s.url} → «Тестовый вход (стенд)» (${STAND_USERS[0].name}, подключена; ?rt=${STAND_USERS[1].rt} — ${STAND_USERS[1].name}, не подключена).\n` +
+      `Помощник: VYCHITKA_FIRESTORE=${s.url} node вычитка.mjs войти <код со страницы>. Остановить — Ctrl+C.`,
+  );
 }

@@ -99,3 +99,32 @@ export function forgetSession(s: GithubSettings) {
 export function clearSession() {
   write(KEY, null);
 }
+
+// ── вход через Google ──────────────────────────────────────────────────────────────────────────
+// Сам вход держит Firebase Auth (своё хранилище SDK); здесь — только какое место открыто, чтобы после
+// перезагрузки вернуться в него. На стенде — ещё адрес стенда и тестовый refresh token (не настоящий).
+
+const GOOGLE = 'vychitka.google';
+
+export interface GoogleSession {
+  place: 'vychitka' | 'zametki';
+  /** Только стенд (localhost): адрес и тестовый refresh token. */
+  api?: string;
+  rt?: string;
+}
+
+/** Открыто место под учётной записью Google; null — нет. */
+export function loadGoogle(): GoogleSession | null {
+  const g = read(GOOGLE) as Partial<GoogleSession> | null;
+  if (!g || (g.place !== 'vychitka' && g.place !== 'zametki')) return null;
+  const local = isLocalPage() && typeof g.api === 'string' && typeof g.rt === 'string';
+  return { place: g.place, ...(local ? { api: g.api, rt: g.rt } : {}) };
+}
+
+export function saveGoogle(g: GoogleSession) {
+  write(GOOGLE, g);
+}
+
+export function clearGoogle() {
+  write(GOOGLE, null);
+}

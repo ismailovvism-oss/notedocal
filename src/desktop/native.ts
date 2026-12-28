@@ -83,6 +83,8 @@ export interface WebStores {
   login: () => void;
   /** Забыть открытое в этом браузере (вместе с ключом) и вернуться на экран входа; у примера нет. */
   forget?: () => void;
+  /** Ещё пункты в конце меню (вход через Google: «Подключить помощника», «Выйти»). */
+  extra?: { label: string; icon: string; run: () => void; danger?: boolean }[];
 }
 const vaultListeners = new Set<(c: VaultChanges) => void>();
 

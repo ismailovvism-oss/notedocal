@@ -2091,6 +2091,7 @@ function WebStoresButton() {
           ...(st.others.length ? ['sep' as const] : []),
           { label: 'Войти в другое хранилище…', icon: '＋', run: st.login },
           ...(st.forget ? [{ label: 'Забыть это хранилище в этом браузере', icon: '✕', danger: true, run: st.forget }] : []),
+          ...(st.extra?.length ? ['sep' as const, ...st.extra] : []),
         ])
       }
     >

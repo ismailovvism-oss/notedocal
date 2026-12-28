@@ -20,3 +20,15 @@
 .vy-status { position: fixed; z-index: 1000; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 8px 14px; border-radius: 8px; background: #7a3b00; color: #fff; font-size: 14px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3); }
 .vy-saved { display: flex; flex-direction: column; gap: 6px; }
 .vy-login .vy-pick { text-align: start; }
+.vy-github { display: flex; flex-direction: column; gap: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.vy-login .vy-link { align-self: flex-start; padding: 2px 0; border: none; background: none; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.vy-login .vy-link:hover { color: var(--text); }
+
+/* «Подключить помощника»: поручение для ИИ поверх страницы */
+.vy-overlay { position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.45); }
+.vy-box { width: min(640px, 100%); max-height: calc(100vh - 32px); overflow: auto; display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35); }
+.vy-box h2 { margin: 0; font-size: 18px; }
+.vy-box p { margin: 0; font-size: 14px; }
+.vy-box .vy-warn { padding: 8px 10px; border-radius: 8px; border: 1px solid #c98a00; color: inherit; font-size: 13px; }
+.vy-box textarea { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); resize: vertical; white-space: pre-wrap; word-break: break-all; }
+.vy-box button { align-self: flex-end; font: inherit; font-size: 15px; padding: 8px 16px; border-radius: 8px; border: 1px solid transparent; background: var(--accent, #2f6fed); color: #fff; cursor: pointer; }

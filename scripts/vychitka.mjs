@@ -24,14 +24,27 @@
 // после.md, замок), а «начать», «готово», «бросить» сами делают git pull / commit / push только своих
 // файлов. Ключ `--без-git` (или VYCHITKA_BEZ_GIT=1) — без git: для стенда и тестов. Файл вне общей
 // папки работает как раньше. Для общей папки скрипт собирается в один файл: npm run vychitka:cli.
+//
+// Папка вычитки под учётной записью Google (docs/ВЫЧИТКА-FIREBASE.md): выше статьи есть
+// `.вычитка/firebase.json`. Папка — зеркало коллекции users/{uid}/vychitka в Firestore, без git:
+//   войти <код> [папка]      код со страницы («Подключить помощника»): вход — в ~/.config/vychitka/вход.json
+//                            (права 600), папка — скачать всю вычитку (по умолчанию текущая)
+//   обновить [папка]         подтянуть всё, что изменилось на сервере
+//   отправить <файл>         отправить один файл (слой, вопрос)
+// а «начать», «готово», «бросить» сами подтягивают и отправляют только свои файлы (статья, её снимки,
+// вопросы по ней). Встречную правку не затирают: сообщают, кладут чужой вариант в `.вычитка/встречные/`
+// и останавливаются; свели правки — та же команда с ключом `--поверх`. Адреса Firestore и службы входа
+// подменяются переменными VYCHITKA_FIRESTORE и VYCHITKA_SECURETOKEN (стенд), папка входа — VYCHITKA_CONFIG.
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { apply, buildInner, generalRange, parseRemarks, remarkWith, replyRemark, STATUS_LABEL } from '../src/lib/kb/remarks.ts';
 import { diffBlocks } from '../src/lib/kb/blocks.ts';
+import { FIRESTORE_API, SECURETOKEN_API, FirestoreRest, readCode, refreshIdToken } from '../src/vychitka/firestoreRest.ts';
+import { StoreConflict, cleanPath } from '../src/vychitka/store.ts';
 
 const HOME = process.env.ZAMETKI_REVIEW || join(homedir(), '.local/share/zametki/вычитка');
 /** Как называть программу в подсказках: при сборке в один файл подставляется `node вычитка.mjs`. */
@@ -69,8 +82,290 @@ function findShared(file) {
   }
 }
 
+// ── Папка вычитки под учётной записью Google (Firestore) ───────────────────────────────────────
+
+const FB_MARK = ['.вычитка', 'firebase.json'];
+const FB_STATE = ['.вычитка', 'сверка.json'];
+const FB_OTHER = '.вычитка/встречные';
+const FB_ARTICLES = 'статьи';
+/** Вопросы автору по статье: `<папка>/<статья без .md>.md`. */
+const FB_QUESTIONS = 'вопросы-автору';
+/** Эти файлы ведёт только мост автора: берутся с сервера как есть и не отправляются. */
+const FB_READONLY = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'вычитка.mjs', 'проверить.mjs', '.вычитка/читатель.json']);
+/** Только на этом компьютере: не скачиваются и не отправляются. */
+const fbLocalOnly = (rel) => rel === '.вычитка/firebase.json' || rel === '.вычитка/сверка.json' || rel === FB_OTHER || rel.startsWith(FB_OTHER + '/');
+const confDir = () => process.env.VYCHITKA_CONFIG || join(homedir(), '.config', 'vychitka');
+const fsApi = () => process.env.VYCHITKA_FIRESTORE || FIRESTORE_API;
+const stApi = () => process.env.VYCHITKA_SECURETOKEN || process.env.VYCHITKA_FIRESTORE || SECURETOKEN_API;
+const sha = (buf) => createHash('sha1').update(buf).digest('hex');
+const absIn = (root, rel) => join(root, ...rel.split('/'));
+const hashAt = (abs) => (existsSync(abs) ? sha(readFileSync(abs)) : null);
+/** Записать через временный файл (обрыв посреди записи не оставит половину). */
+function writeSafe(abs, data, mode) {
+  mkdirSync(dirname(abs), { recursive: true });
+  const tmp = join(dirname(abs), `.${createHash('sha1').update(abs).digest('hex').slice(0, 8)}.tmp`);
+  writeFileSync(tmp, data, mode ? { mode } : undefined);
+  renameSync(tmp, abs);
+  if (mode) chmodSync(abs, mode);
+}
+
+/** Встречная правка: чужое не затёрто, своё не отправлено. Выход с кодом 3. */
+class FbConflict extends Error {
+  constructor(paths, pulled) {
+    const list = paths.map((p) => `  ${p}  (их вариант: ${FB_OTHER}/${p})`).join('\n');
+    super(
+      pulled
+        ? `Встречная правка: эти файлы изменили и здесь, и на сервере — ничего не начато, ваши файлы не тронуты:\n${list}\nСведите правки в своём файле (их вариант сохранён рядом) и повторите команду с ключом --поверх.`
+        : `Встречная правка: на сервере успели изменить — ничего не отправлено, ваши файлы не тронуты:\n${list}\nСведите правки в своём файле (их вариант сохранён рядом) и повторите команду с ключом --поверх: она отправит поверх именно того варианта, который вы видели.`,
+    );
+    this.paths = paths;
+  }
+}
+
+/** Корень папки вычитки (Firebase): первая папка вверх, где есть `.вычитка/firebase.json`. */
+function findFirebase(start) {
+  for (let dir = start; ; dir = dirname(dir)) {
+    const marker = join(dir, ...FB_MARK);
+    if (existsSync(marker)) {
+      let cfg;
+      try {
+        cfg = JSON.parse(readFileSync(marker, 'utf8'));
+      } catch (e) {
+        fail(`Не разобрать ${marker}: ${e.message}`);
+      }
+      if (typeof cfg?.uid !== 'string' || typeof cfg?.project !== 'string') fail(`В ${marker} нет uid и project — войдите заново: ${PROG} войти <код>`);
+      return { root: dir, cfg: { uid: cfg.uid, project: cfg.project } };
+    }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+const loginsFile = () => join(confDir(), 'вход.json');
+function loadLogins() {
+  try {
+    const j = JSON.parse(readFileSync(loginsFile(), 'utf8'));
+    return j && typeof j.входы === 'object' && j.входы ? j : { версия: 1, входы: {} };
+  } catch {
+    return { версия: 1, входы: {} };
+  }
+}
+function saveLogin(uid, entry) {
+  mkdirSync(confDir(), { recursive: true, mode: 0o700 });
+  const all = loadLogins();
+  all.входы[uid] = entry;
+  writeSafe(loginsFile(), JSON.stringify(all, null, 2) + '\n', 0o600);
+}
+
+/** Клиент Firestore от имени читателя этой папки (вход — из вход.json). */
+function fbClient(cfg) {
+  const login = loadLogins().входы[cfg.uid];
+  if (!login || login.project !== cfg.project || !login.rt) {
+    throw new Error(`На этом компьютере нет входа для этой папки вычитки. Возьмите код на странице вычитки («Подключить помощника») и выполните: ${PROG} войти <код>`);
+  }
+  let rt = login.rt;
+  let cur = null;
+  const token = async (force) => {
+    if (!force && cur && cur.expiresAt - Date.now() > 5 * 60 * 1000) return cur.idToken;
+    cur = await refreshIdToken({ api: stApi(), apiKey: login.apiKey, refreshToken: rt });
+    if (cur.uid && cur.uid !== cfg.uid) throw new Error('Вход на этом компьютере — от другой учётной записи. Войдите заново кодом со своей страницы вычитки.');
+    if (cur.refreshToken !== rt) {
+      rt = cur.refreshToken;
+      saveLogin(cfg.uid, { ...login, rt });
+    }
+    return cur.idToken;
+  };
+  return new FirestoreRest({ api: fsApi(), project: cfg.project, token });
+}
+
+function loadState(root) {
+  try {
+    const j = JSON.parse(readFileSync(join(root, ...FB_STATE), 'utf8'));
+    if (j && typeof j.файлы === 'object' && j.файлы) return j;
+  } catch {
+    /* нет — первая сверка */
+  }
+  return { версия: 1, файлы: {} };
+}
+const saveState = (root, st) => writeSafe(join(root, ...FB_STATE), JSON.stringify(st, null, 1) + '\n');
+const saveOther = (root, rel, text) => writeSafe(absIn(root, `${FB_OTHER}/${rel}`), text);
+
+/** Путь с сервера, годный для диска (и на Windows); иначе null — такой файл пропускается. */
+function diskRel(p) {
+  try {
+    const c = cleanPath(p);
+    if (/[<>:"|?*\x00-\x1f]/.test(c) || c.split('/').some((x) => /[. ]$/.test(x))) return null;
+    return c;
+  } catch {
+    return null;
+  }
+}
+
+/** Подтянуть с сервера: only — только эти пути (batchGet), иначе всё (полный список с маской и
+ *  тексты только изменённых — беречь чтения). Свой нетронутый файл заменяется, изменённый и здесь,
+ *  и там — встречная правка (их вариант — в .вычитка/встречные/). */
+async function fbPull(root, cfg, rest, only) {
+  const coll = `users/${cfg.uid}/vychitka`;
+  const st = loadState(root);
+  let remote;
+  if (only) remote = await rest.batchGet(coll, only);
+  else {
+    const list = await rest.list(coll, ['path']);
+    const need = list.filter((f) => st.файлы[f.path]?.v !== f.version && !fbLocalOnly(f.path)).map((f) => f.path);
+    const full = need.length ? await rest.batchGet(coll, need) : new Map();
+    remote = new Map(list.map((f) => [f.path, full.get(f.path) ?? f]));
+  }
+  const rep = { got: [], removed: [], kept: [], conflicts: [], skipped: [] };
+  for (const [rel, f] of remote) {
+    if (fbLocalOnly(rel)) continue;
+    if (diskRel(rel) !== rel) {
+      rep.skipped.push(rel);
+      continue;
+    }
+    const s = st.файлы[rel];
+    if (s?.v === f.version || f.text === undefined) continue; // на сервере не менялся
+    const abs = absIn(root, rel);
+    const local = hashAt(abs);
+    const h = sha(Buffer.from(f.text, 'utf8'));
+    if (local !== null && local !== h && !(s?.v && local === s.h) && !FB_READONLY.has(rel)) {
+      saveOther(root, rel, f.text);
+      st.файлы[rel] = { ...(s ?? {}), seen: f.version };
+      rep.conflicts.push(rel);
+      continue;
+    }
+    if (local !== h) writeSafe(abs, f.text);
+    st.файлы[rel] = { v: f.version, h };
+    rep.got.push(rel);
+  }
+  // убранное на сервере: нетронутое здесь — убрать, изменённое — оставить (станет своим новым файлом)
+  for (const rel of only ?? Object.keys(st.файлы)) {
+    const s = st.файлы[rel];
+    if (!s || remote.has(rel)) continue;
+    if (!s.v) {
+      if (s.seen) st.файлы[rel] = { ...s, seen: '' };
+      continue;
+    }
+    const abs = absIn(root, rel);
+    const local = hashAt(abs);
+    if (local === null || local === s.h) {
+      rmSync(abs, { force: true });
+      rep.removed.push(rel);
+    } else rep.kept.push(rel);
+    delete st.файлы[rel];
+  }
+  saveState(root, st);
+  return rep;
+}
+
+/** Отправить свои файлы одной атомарной записью (всё или ничего). Неизменённое с прошлой сверки не
+ *  отправляется; нет файла здесь, а на сервере есть — удаляется. over — поверх встречного варианта,
+ *  который видели (`seen`), а не прежней версии. Встречная правка — FbConflict. */
+async function fbPush(root, cfg, rest, rels, over = false) {
+  const coll = `users/${cfg.uid}/vychitka`;
+  const st = loadState(root);
+  const writes = [];
+  const plan = [];
+  for (const rel of rels) {
+    if (FB_READONLY.has(rel) || fbLocalOnly(rel)) throw new Error(`«${rel}» отправлять нельзя: этот файл ведёт автор (или он только для этого компьютера).`);
+    const s = st.файлы[rel];
+    const useSeen = over && s && 'seen' in s;
+    const pre = useSeen ? (s.seen ? { updateTime: s.seen } : { exists: false }) : s?.v ? { updateTime: s.v } : { exists: false };
+    const abs = absIn(root, rel);
+    if (existsSync(abs)) {
+      const buf = readFileSync(abs);
+      const h = sha(buf);
+      if (!useSeen && s?.v && s.h === h) continue; // не менялся
+      writes.push({ op: 'put', path: rel, text: buf.toString('utf8'), mtime: Date.now(), by: 'помощник', pre });
+      plan.push({ rel, h });
+    } else if ('updateTime' in pre) {
+      writes.push({ op: 'delete', path: rel, pre });
+      plan.push({ rel, h: null });
+    } else if (s) delete st.файлы[rel]; // нет ни здесь, ни там
+  }
+  if (!writes.length) {
+    saveState(root, st);
+    return [];
+  }
+  let versions;
+  try {
+    versions = await rest.commit(coll, writes);
+  } catch (e) {
+    if (!(e instanceof StoreConflict)) throw e;
+    // какие именно: сверить с сервером, их вариант — рядом
+    const now = await rest.batchGet(coll, plan.map((x) => x.rel));
+    const clash = [];
+    for (const w of writes) {
+      const f = now.get(w.path);
+      const want = 'updateTime' in w.pre ? w.pre.updateTime : null;
+      if ((f?.version ?? null) === want) continue;
+      clash.push(w.path);
+      if (f?.text !== undefined) saveOther(root, w.path, f.text);
+      st.файлы[w.path] = { ...(st.файлы[w.path] ?? {}), seen: f?.version ?? '' };
+    }
+    saveState(root, st);
+    throw new FbConflict(clash.length ? clash : plan.map((x) => x.rel), false);
+  }
+  plan.forEach((x, i) => {
+    if (x.h === null) delete st.файлы[x.rel];
+    else st.файлы[x.rel] = { v: versions[i], h: x.h };
+  });
+  saveState(root, st);
+  return plan.map((x) => x.rel);
+}
+
+/** Ошибка Firebase-команды → понятное сообщение и выход (встречная правка — код 3); перед ним — откат. */
+async function fbGuard(undo, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    try {
+      undo?.();
+    } catch {
+      /* откат — по возможности */
+    }
+    if (e instanceof FbConflict) {
+      console.error(e.message);
+      process.exit(3);
+    }
+    return fail(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Свои файлы статьи в папке вычитки: статья, снимки, вопросы по ней. */
+const fbOwn = (ctx) => [ctx.articleRel, `${ctx.snapRel}/до.md`, `${ctx.snapRel}/после.md`, `${ctx.snapRel}/замок`, ctx.questionsRel];
+
+const say = (rep) =>
+  [
+    rep.got.length ? `получено ${rep.got.length}` : '',
+    rep.removed.length ? `убрано ${rep.removed.length}` : '',
+    rep.kept.length ? `убраны на сервере, но изменены здесь — оставлены: ${rep.kept.join(', ')}` : '',
+    rep.skipped.length ? `пропущены (имя не годится для диска): ${rep.skipped.join(', ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('; ') || 'всё и так свежее';
+
 /** Где что лежит для файла: общая папка (снимки в `.вычитка/снимки/…`) или прежний путь хозяина. */
 function contextOf(file) {
+  const fb = findFirebase(dirname(file));
+  if (fb) {
+    const artDir = join(fb.root, FB_ARTICLES);
+    const inside = relative(existsSync(artDir) ? realpathSync(artDir) : artDir, file);
+    if (!inside || inside.startsWith('..') || isAbsolute(inside)) fail(`Статья лежит в папке вычитки (${fb.root}), но не в папке «${FB_ARTICLES}»: ${file}`);
+    const rel = inside.split(sep).join('/');
+    const name = rel.replace(/\.md$/i, '');
+    const snapRel = ['.вычитка', 'снимки', ...name.split('/')].join('/');
+    return {
+      shared: true,
+      fb: true,
+      root: fb.root,
+      cfg: fb.cfg,
+      name,
+      dir: join(fb.root, ...snapRel.split('/')),
+      snapRel,
+      articleRel: `${FB_ARTICLES}/${rel}`,
+      questionsRel: `${FB_QUESTIONS}/${name}.md`,
+      lock: 'замок',
+    };
+  }
   const found = findShared(file);
   if (!found) return { shared: false, dir: dirOf(file), lock: 'lock' };
   let cfg;
@@ -296,16 +591,89 @@ function guard(undo, fn) {
 
 const argv = process.argv.slice(2);
 const noGit = argv.includes('--без-git') || noGitFlag();
-const [cmd, ...rest] = argv.filter((a) => a !== '--без-git');
-if (!cmd) fail(`так: ${PROG} [все|начать|ответ|причина|готово|бросить] <файл.md> …`);
+const over = argv.includes('--поверх');
+const ALIAS = { login: 'войти', pull: 'обновить', push: 'отправить' };
+const [cmd0, ...rest] = argv.filter((a) => a !== '--без-git' && a !== '--поверх');
+const cmd = ALIAS[cmd0] ?? cmd0;
+if (!cmd) fail(`так: ${PROG} [все|начать|ответ|причина|готово|бросить] <файл.md> …\nпапка вычитки под учётной записью: ${PROG} войти <код> | обновить | отправить <файл>`);
 
-if (cmd === 'все') {
+if (cmd === 'войти') {
+  const code = guard(null, () => {
+    try {
+      return readCode(rest[0]);
+    } catch (e) {
+      throw new Oops(e.message);
+    }
+  });
+  const dir = resolve(rest[1] ?? '.');
+  mkdirSync(dir, { recursive: true });
+  if (existsSync(join(dir, '.вычитка', 'хранилище.json'))) fail(`${dir} — общая папка с git (.вычитка/хранилище.json). Для входа по коду возьмите отдельную папку.`);
+  const marker = join(dir, ...FB_MARK);
+  if (existsSync(marker)) {
+    const was = findFirebase(dir);
+    if (was && was.root === dir && was.cfg.uid !== code.uid) fail(`В ${dir} уже лежит вычитка другой учётной записи. Войдите в другой, пустой папке.`);
+  }
+  await fbGuard(null, async () => {
+    const tok = await refreshIdToken({ api: stApi(), apiKey: code.apiKey, refreshToken: code.rt });
+    if (tok.uid && tok.uid !== code.uid) throw new Error('Код не сходится с учётной записью. Возьмите новый код на странице вычитки.');
+    saveLogin(code.uid, { project: code.project, apiKey: code.apiKey, rt: tok.refreshToken, когда: new Date().toISOString() });
+    const cfg = { uid: code.uid, project: code.project };
+    writeSafe(marker, JSON.stringify(cfg, null, 2) + '\n');
+    const rep = await fbPull(dir, cfg, fbClient(cfg), null);
+    console.log(`Вход сохранён на этом компьютере (${loginsFile()}).\nПапка вычитки: ${dir} — ${say(rep)}.`);
+    if (rep.conflicts.length) throw new FbConflict(rep.conflicts, true);
+    console.log(`Статьи — в папке «${FB_ARTICLES}». Круг правок: ${PROG} начать "${FB_ARTICLES}/<статья>.md" … ${PROG} готово "${FB_ARTICLES}/<статья>.md"; подтянуть всё — ${PROG} обновить.`);
+  });
+} else if (cmd === 'обновить') {
+  const fb = findFirebase(resolve(rest[0] ?? '.'));
+  if (!fb) fail(`Здесь нет папки вычитки (.вычитка/firebase.json). Сначала: ${PROG} войти <код> — в папке, где будет вычитка.`);
+  await fbGuard(null, async () => {
+    const rep = await fbPull(fb.root, fb.cfg, fbClient(fb.cfg), null);
+    console.log(`Папка вычитки ${fb.root}: ${say(rep)}.`);
+    if (rep.conflicts.length) throw new FbConflict(rep.conflicts, true);
+  });
+} else if (cmd === 'отправить') {
+  const file = fileOf(rest[0]);
+  const fb = findFirebase(dirname(file));
+  if (!fb) fail(`Файл не в папке вычитки (нет .вычитка/firebase.json выше): ${file}`);
+  const rel = relative(fb.root, file).split(sep).join('/');
+  await fbGuard(null, async () => {
+    const sent = await fbPush(fb.root, fb.cfg, fbClient(fb.cfg), [rel], over);
+    console.log(sent.length ? `Отправлено: ${rel}` : `Не менялся с прошлой сверки — отправлять нечего: ${rel}`);
+  });
+} else if (cmd === 'все') {
   const file = fileOf(rest[0]);
   show(file, false, contextOf(file));
 } else if (cmd === 'начать') {
   const file = fileOf(rest[0]);
   const ctx = contextOf(file);
-  if (!ctx.shared) {
+  if (ctx.fb) {
+    const snaps = ['до.md', ctx.lock].map((n) => join(ctx.dir, n));
+    const made = !existsSync(ctx.dir);
+    let prev = null;
+    const undo = () => {
+      // как было до «начать»: ни замка, ни нового «до»
+      if (prev) snaps.forEach((f, i) => (prev[i] === null ? rmSync(f, { force: true }) : writeFileSync(f, prev[i])));
+      if (made) {
+        rmSync(ctx.dir, { recursive: true, force: true });
+        pruneSnap(ctx);
+      }
+    };
+    await fbGuard(undo, async () => {
+      const rest2 = fbClient(ctx.cfg);
+      const rep = await fbPull(ctx.root, ctx.cfg, rest2, fbOwn(ctx));
+      if (rep.conflicts.length) throw new FbConflict(rep.conflicts, true);
+      if (!existsSync(file)) throw new Error(`Статьи уже нет на сервере (её убрали): ${file}`);
+      const lock = join(ctx.dir, ctx.lock);
+      if (lockFresh(lock)) throw new Error(`Статью уже правят: стоит замок (поставлен ${new Date(Number(read(lock).trim())).toLocaleString('ru-RU')}). Если это не так — «${PROG} бросить ${rest[0]}» или подождите: замок старше 30 минут не считается.`);
+      prev = snaps.map((f) => (existsSync(f) ? readFileSync(f) : null));
+      mkdirSync(ctx.dir, { recursive: true });
+      copyFileSync(file, join(ctx.dir, 'до.md'));
+      writeFileSync(lock, String(Date.now()));
+      await fbPush(ctx.root, ctx.cfg, rest2, [ctx.articleRel, `${ctx.snapRel}/до.md`, `${ctx.snapRel}/замок`], over);
+    });
+    console.log(`В работе: ${file}\nВычитка: снимок «до» и замок отправлены; страница вычитки покажет «Claude правит», пока не будет «готово».\n`);
+  } else if (!ctx.shared) {
     mkdirSync(ctx.dir, { recursive: true });
     writeFileSync(join(ctx.dir, 'путь.txt'), file);
     writeFileSync(join(ctx.dir, 'до.md'), read(file));
@@ -355,7 +723,19 @@ if (cmd === 'все') {
   const file = fileOf(rest[0]);
   const ctx = contextOf(file);
   const lock = join(ctx.dir, ctx.lock);
-  if (!ctx.shared) {
+  if (ctx.fb) {
+    if (cmd === 'готово') {
+      mkdirSync(ctx.dir, { recursive: true });
+      copyFileSync(file, join(ctx.dir, 'после.md'));
+    } else rmSync(join(ctx.dir, 'до.md'), { force: true });
+    rmSync(lock, { force: true });
+    if (cmd === 'бросить') pruneSnap(ctx);
+    // файлы уже в нужном виде; не отправилось — повторите ту же команду, она безопасна
+    await fbGuard(null, async () => {
+      const paths = [`${ctx.snapRel}/до.md`, `${ctx.snapRel}/после.md`, `${ctx.snapRel}/замок`];
+      await fbPush(ctx.root, ctx.cfg, fbClient(ctx.cfg), cmd === 'готово' ? [ctx.articleRel, ...paths, ctx.questionsRel] : [`${ctx.snapRel}/до.md`, `${ctx.snapRel}/замок`], over);
+    });
+  } else if (!ctx.shared) {
     mkdirSync(ctx.dir, { recursive: true });
     if (cmd === 'готово') {
       writeFileSync(join(ctx.dir, 'путь.txt'), file);
@@ -383,8 +763,9 @@ if (cmd === 'все') {
     const all = parseRemarks(split(load(file, ctx).text)[1]);
     const n = (st) => all.filter((r) => r.status === st).length;
     console.log(`Круг закончен. Замечаний: учтено ${n('done')}, вопросов ${n('ask')}, не принято ${n('no')}, осталось открытых ${n('open')}.`);
-    console.log(ctx.shared ? `Исправленные абзацы на странице вычитки подсвечены${noGit ? '' : ' (всё отправлено в git)'}; автор принимает или возвращает.` : 'Исправленные абзацы в окне подсвечены; автор принимает или возвращает.');
-  } else console.log(ctx.shared ? `Замок снят, снимок «до» убран${noGit ? '' : ' (отправлено в git)'}.` : 'Полоска снята, снимок «до» убран.');
+    const sent = ctx.fb ? ' (всё отправлено)' : noGit ? '' : ' (всё отправлено в git)';
+    console.log(ctx.shared ? `Исправленные абзацы на странице вычитки подсвечены${sent}; автор принимает или возвращает.` : 'Исправленные абзацы в окне подсвечены; автор принимает или возвращает.');
+  } else console.log(ctx.shared ? `Замок снят, снимок «до» убран${ctx.fb ? ' (отправлено)' : noGit ? '' : ' (отправлено в git)'}.` : 'Полоска снята, снимок «до» убран.');
 } else if (cmd === 'ответ') {
   const [p, key, kind, ...words] = rest;
   const file = fileOf(p);
