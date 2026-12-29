@@ -5,10 +5,13 @@
 // Esc снимает выбор. Новая вкладка — средней кнопкой мыши или из меню.
 // Служебное (src/lib/kb/scope.ts) не видно: папка хозяйства показывается, только если в ней
 // есть видимая заметка.
+// Страница вычитки в браузере: папка слоёв ИИ (native.layers()) — не среди статей, а отдельно под
+// ними, с подсказкой, что это правила для ИИ и правка уйдёт автору.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { Note, Relation } from '../types';
 import { TYPE_BADGE } from '../lib/noteTypes';
+import { vid } from '../lib/kb/vault';
 import { native } from './native';
 
 const ru = (a: Note, b: Note) => (a.title || '').localeCompare(b.title || '', 'ru');
@@ -134,8 +137,12 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
         items: list.filter(seen).sort(order(sortBy, filesOf)),
       };
     };
-    const roots = split(notes.filter((n) => !hasParent.has(n.id)).map((n) => n.id));
-    return { kids, split, roots };
+    const all = split(notes.filter((n) => !hasParent.has(n.id)).map((n) => n.id));
+    // папка слоёв — отдельно, под статьями
+    const lid = native.layers() ? vid.dir(native.layers()!) : null;
+    const layers = (lid && all.folders.find((f) => f.id === lid)) || null;
+    const roots = layers ? { ...all, folders: all.folders.filter((f) => f !== layers) } : all;
+    return { kids, split, roots, layers };
   }, [notes, relations, visible, isService, sortBy, filesOf]);
   /** Видимые строки сверху вниз — для Shift+щелчка. */
   const rows = useMemo(() => {
@@ -228,6 +235,12 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
         </div>
       )}
       <Items parent={null} depth={0} path={[]} ctx={ctx} />
+      {t.layers && (
+        <div className="dk-tree-layers">
+          <div className="dk-tree-layers-head muted small">Правила для ИИ. Поправите — уйдёт автору.</div>
+          <Items parent={null} depth={0} path={[]} ctx={ctx} only={t.layers} />
+        </div>
+      )}
       {!native.reviewOnly() && ( // вычитка в браузере: папок не заводят, ничего не переносят
       <div className="dk-tree-foot">
         <button className="link-btn small" onClick={() => onCreate(null, 'folder')}>
@@ -245,6 +258,8 @@ interface Ctx {
     kids: Map<string, string[]>;
     split: (ids: string[]) => { folders: Note[]; items: Note[] };
     roots: { folders: Note[]; items: Note[] };
+    /** Папка слоёв ИИ (страница вычитки) — рисуется отдельно, под статьями. */
+    layers: Note | null;
   };
   openSet: Set<string>;
   toggle: (id: string) => void;
@@ -264,9 +279,10 @@ interface Ctx {
   selected?: Map<string, string | null>;
 }
 
-function Items({ parent, depth, path, ctx }: { parent: string | null; depth: number; path: string[]; ctx: Ctx }) {
+/** Пункты папки (null — корня); only — одна эта папка вместо всего корня (слои). */
+function Items({ parent, depth, path, ctx, only }: { parent: string | null; depth: number; path: string[]; ctx: Ctx; only?: Note }) {
   const { t, openSet, toggle, over, setOver, drag, dragOver, drop, activeId, onOpen, onCreate, onMenu, iconOf, filesOf, phoneOf, pick, selected } = ctx;
-  const { folders, items } = parent ? t.split(t.kids.get(parent) ?? []) : t.roots;
+  const { folders, items } = only ? { folders: [only], items: [] } : parent ? t.split(t.kids.get(parent) ?? []) : t.roots;
   const [limit, setLimit] = useState(PER_FOLDER);
   const pad = { paddingInlineStart: 6 + depth * 14 };
   return (

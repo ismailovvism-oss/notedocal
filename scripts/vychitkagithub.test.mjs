@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { GithubStore, fromBase64, toBase64 } from '../src/vychitka/githubStore.ts';
 import { createWebLink } from '../src/vychitka/webLink.ts';
 import { StoreConflict } from '../src/vychitka/store.ts';
-import { seed, startStand } from './vychitka-stand.mjs';
+import { DEMO_LAYERS, seed, startStand } from './vychitka-stand.mjs';
 
 const ART = 'Амина/Можно ли проклинать грешника.md'; // путь в хранилище страницы (без «статьи/»)
 const onDisk = (dir, rel) => join(dir, 'статьи', ...rel.split('/'));
@@ -82,17 +82,24 @@ test('вход: нет сети — «Нет связи», а не сырая о
   await assert.rejects(GithubStore.open(settings), /Нет связи/);
 });
 
-test('список: только .md из папки статей; инструкции, слои, снимки и картинки не видны', async (t) => {
+test('список: .md из папки статей и «Слои» (слои/*.md прямо в папке); инструкции, снимки, картинки, вложенное в слоях не видны', async (t) => {
   const { dir, open } = await env(t);
   put(dir, 'AGENTS.md', '# инструкция');
   put(dir, 'слои/дотошный.md', 'слой');
+  put(dir, 'слои/Вложенная/глубже.md', 'не слой');
+  put(dir, 'слои/.черновик.md', 'служебное');
+  put(dir, 'слои/схема.png', 'png');
   put(dir, '.вычитка/снимки/Амина/Можно ли проклинать грешника/до.md', 'снимок');
   put(dir, 'статьи/Амина/картинка.png', 'png');
   put(dir, 'статьи/Амина/Вложенная/Глубокая.md', 'глубоко');
   const st = await open();
+  assert.equal(st.layers, 'Слои');
   const list = await st.list();
-  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Марьям', 'Амина', 'Амина/Вложенная'].sort());
-  assert.deepEqual(list.filter((e) => e.kind === 'md').map((e) => e.path), [ART, 'Амина/Вложенная/Глубокая.md', 'Марьям/О намерении.md'].sort());
+  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Марьям', 'Амина', 'Амина/Вложенная', 'Слои'].sort());
+  assert.deepEqual(
+    list.filter((e) => e.kind === 'md').map((e) => e.path),
+    [ART, 'Амина/Вложенная/Глубокая.md', 'Марьям/О намерении.md', 'Слои/дотошный.md', 'Слои/оживлятор.md', 'Слои/понятность.md'].sort(),
+  );
   assert.ok(list.filter((e) => e.kind === 'md').every((e) => typeof e.version === 'string' && typeof e.mtime === 'number' && e.size > 0));
 });
 
@@ -290,7 +297,7 @@ test('веб-замена окна: изменение со стороны пр�
   link.vaultEvent.connect((s) => ev.push(JSON.parse(s)));
   const call = (name, ...a) => new Promise((r) => link[name](...a, (s) => r(JSON.parse(s))));
   const list = await call('vaultScan');
-  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Марьям', 'Амина'].sort());
+  assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Марьям', 'Амина', 'Слои'].sort());
   writeFileSync(onDisk(dir, ART), 'чужая правка');
   await st.poll();
   assert.equal(ev.length, 1);
@@ -298,6 +305,93 @@ test('веб-замена окна: изменение со стороны пр�
   assert.deepEqual(await call('vaultRead', JSON.stringify([ART])), { [ART]: 'чужая правка' });
   // страница спрашивает путь с названием хранилища впереди
   assert.deepEqual(await call('reviewState', `${st.title}/${ART}`), { lock: false, before: 'ДО', after: null });
+});
+
+// ── вычитка: «Слои» ────────────────────────────────────────────────────────────────────────────
+
+const LAYER = 'Слои/оживлятор.md'; // путь страницы
+const LAYER_DISK = (dir) => join(dir, 'слои', 'оживлятор.md'); // в репозитории — от корня
+
+test('слои: правка слоя пишется в слои/… (коммит «Имя: правка — слой», sha); устаревшая версия — конфликт; новый, перенос, удаление — отказ; снимков нет', async (t) => {
+  const { dir, open } = await env(t);
+  const st = await open();
+  const got = (await st.read([LAYER]))[LAYER];
+  assert.equal(got.text, DEMO_LAYERS['слои/оживлятор.md']);
+  const seen = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, init) => (seen.push({ url: String(u), body: init?.body ? JSON.parse(init.body) : null }), real(u, init));
+  t.after(() => (globalThis.fetch = real));
+  const text = got.text + '| Новый приём | было | стало |\n';
+  const w = await st.write(LAYER, text, got.version);
+  globalThis.fetch = real;
+  const req = seen.find((x) => x.body?.message);
+  assert.equal(req.body.message, 'Проба: правка — оживлятор');
+  assert.equal(req.body.sha, got.version, 'запись со сверкой sha');
+  assert.ok(decodeURIComponent(req.url).includes('/contents/слои/оживлятор.md'));
+  assert.equal(readFileSync(LAYER_DISK(dir), 'utf8'), text);
+  assert.ok(!existsSync(join(dir, 'статьи', 'Слои')), 'в папку статей не попало');
+  // автор поправил слой у себя — запись от старой версии отвергнута, его текст цел
+  writeFileSync(LAYER_DISK(dir), 'от автора');
+  await st.poll();
+  await assert.rejects(st.write(LAYER, 'моё', w.version), StoreConflict);
+  assert.equal(readFileSync(LAYER_DISK(dir), 'utf8'), 'от автора');
+  // новый слой, перенос, удаление — отказ
+  await assert.rejects(st.write('Слои/новый.md', 'х', null), /новых файлов не заводят/);
+  assert.ok(!existsSync(join(dir, 'слои', 'новый.md')));
+  await assert.rejects(st.move(LAYER, 'Слои/другое.md'), /режиме вычитки/);
+  await assert.rejects(st.remove(LAYER), /режиме вычитки/);
+  const link = createWebLink(st);
+  const call = (name, ...a) => new Promise((r) => link[name](...a, (x) => r(JSON.parse(x))));
+  assert.ok((await call('vaultMove', JSON.stringify({ from: LAYER, to: 'Слои/другое.md' }))).error);
+  assert.ok((await call('vaultDelete', LAYER)).error);
+  assert.equal(readFileSync(LAYER_DISK(dir), 'utf8'), 'от автора');
+  // у слоя круга нет, даже если в снимках что-то лежит по похожему пути
+  put(dir, '.вычитка/снимки/Слои/оживлятор/до.md', 'было');
+  await st.poll();
+  assert.equal(await st.getReview(LAYER), null);
+  assert.deepEqual(await call('reviewState', `${st.title}/${LAYER}`), { lock: false, before: null, after: null });
+  await assert.rejects(st.putReviewBefore(LAYER, 'было', 'х'), StoreConflict);
+  await st.dropReviewBefore(LAYER);
+  assert.ok(existsSync(join(dir, '.вычитка', 'снимки', 'Слои', 'оживлятор', 'до.md')));
+});
+
+test('слои: статья или папка статей с именем «Слои» не путается со слоями — её не видно и не записать', async (t) => {
+  const { dir, open } = await env(t);
+  put(dir, 'статьи/Слои/оживлятор.md', 'статья в папке «Слои»');
+  put(dir, 'статьи/слои.md', 'статья «слои»');
+  const st = await open();
+  const md = (await st.list()).filter((e) => e.kind === 'md').map((e) => e.path);
+  assert.deepEqual(md, [ART, 'Марьям/О намерении.md', LAYER, 'Слои/понятность.md'].sort());
+  assert.equal((await st.read([LAYER]))[LAYER].text, DEMO_LAYERS['слои/оживлятор.md'], 'по пути «Слои/…» — слой, не статья');
+  await assert.rejects(st.write('слои.md', 'х', null), /недопустимый путь/);
+  await assert.rejects(st.write('Слои/Глубже/x.md', 'х', null), /недопустимый путь/);
+  assert.equal(readFileSync(join(dir, 'статьи', 'Слои', 'оживлятор.md'), 'utf8'), 'статья в папке «Слои»');
+});
+
+test('слои: папка статей из хранилище.json — сама «слои» — тогда слоёв нет', async (t) => {
+  const { dir, settings } = await env(t);
+  put(dir, '.вычитка/хранилище.json', JSON.stringify({ версия: 1, статьи: 'слои' }));
+  const st = await GithubStore.open(settings, { pollMs: 0 });
+  t.after(() => st.dispose());
+  assert.equal(st.mode, 'review');
+  assert.equal(st.layers, undefined);
+  assert.deepEqual((await st.list()).map((e) => e.path), ['оживлятор.md', 'понятность.md']);
+});
+
+test('слои: чужая правка и новый слой приходят опросом под «Слои»', async (t) => {
+  const { dir, open } = await env(t);
+  const st = await open();
+  await st.list();
+  const events = [];
+  st.subscribe((c) => events.push(c));
+  writeFileSync(LAYER_DISK(dir), 'автор поправил слой');
+  put(dir, 'слои/антиии.md', '# Антиии\n');
+  await st.poll();
+  assert.deepEqual(events.at(-1).changed.filter((e) => e.kind === 'md').map((e) => e.path).sort(), [LAYER, 'Слои/антиии.md'].sort());
+  assert.equal((await st.read([LAYER]))[LAYER].text, 'автор поправил слой');
+  rmSync(join(dir, 'слои', 'антиии.md'));
+  await st.poll();
+  assert.deepEqual(events.at(-1).removed, ['Слои/антиии.md']);
 });
 
 // ── личная база ─────────────────────────────────────────────────────────────────────────────────
@@ -342,6 +436,16 @@ test('личная база: видно всё .md, кроме служебно�
   assert.deepEqual(list.filter((e) => e.kind === 'dir').map((e) => e.path), ['Идеи', 'Пустая']);
   assert.deepEqual(list.filter((e) => e.kind === 'md').map((e) => e.path), ['README.md', 'Входящие.md', NOTE].sort());
   assert.equal(await st.getReview(NOTE), null, 'снимков вычитки в личной базе нет');
+});
+
+test('личная база: слоёв нет — папка «слои» там обычная, пути как есть', async (t) => {
+  const { dir, st } = await envBase(t, { ...baseFiles(), 'слои/моё.md': 'просто заметка\n' });
+  assert.equal(st.layers, undefined);
+  const list = (await st.list()).map((e) => `${e.kind}:${e.path}`);
+  assert.ok(list.includes('dir:слои') && list.includes('md:слои/моё.md') && !list.some((p) => p.includes('Слои')));
+  await st.write('Слои/новая.md', 'новая', null); // в личной базе новые заметки можно, путь не переводится
+  assert.equal(readFileSync(join(dir, 'Слои', 'новая.md'), 'utf8'), 'новая');
+  assert.ok(!existsSync(join(dir, 'слои', 'новая.md')));
 });
 
 test('личная база в папке репозитория: «владелец/название/папка» — корень там; нет такой папки — понятная ошибка', async (t) => {

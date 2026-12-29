@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWebLink } from '../src/vychitka/webLink.ts';
 import { MemoryStore } from '../src/vychitka/memoryStore.ts';
-import { demoStore, DEMO_ARTICLE, DEMO_TEXTS } from '../src/vychitka/demo.ts';
+import { demoStore, DEMO_ARTICLE, DEMO_LAYER, DEMO_TEXTS } from '../src/vychitka/demo.ts';
 import { parseRemarks } from '../src/lib/kb/remarks.ts';
 import { claudeChanges } from '../src/lib/kb/blocks.ts';
 
@@ -115,6 +115,24 @@ test('демо: статья посреди круга — три учтённы
     assert.ok(s.includes('قَالَ رَسُولُ اللَّهِ ﷺ: «لَعْنُ الْمُؤْمِنِ كَقَتْلِهِ»'));
     assert.ok(s.includes('[^1]: аль-Бухари, № 6105.'));
   }
+});
+
+test('демо: «Слои» — образец слоя с таблицей приёмов; правится; новый слой — отказ; круга у слоя нет', async () => {
+  const st = demoStore();
+  assert.equal(st.layers, 'Слои');
+  const link = createWebLink(st);
+  const list = await call(link, 'vaultScan');
+  assert.ok(list.some((e) => e.kind === 'dir' && e.path === 'Слои'));
+  assert.ok(list.some((e) => e.kind === 'md' && e.path === DEMO_LAYER));
+  const text = (await call(link, 'vaultRead', JSON.stringify([DEMO_LAYER])))[DEMO_LAYER];
+  assert.match(text, /\| Приём \| Было \| Стало \|/);
+  assert.ok(!(await call(link, 'vaultWrite', JSON.stringify({ path: DEMO_LAYER, text: text + 'правка\n' }))).error);
+  assert.match((await call(link, 'vaultWrite', JSON.stringify({ path: 'Слои/новый.md', text: 'х' }))).error, /новых файлов не заводят/);
+  assert.deepEqual(await call(link, 'reviewState', `Вычитка (демо)/${DEMO_LAYER}`), { lock: false, before: null, after: null });
+  assert.ok((await call(link, 'vaultDelete', DEMO_LAYER)).error);
+  // без seed.layers папка «Слои» — обычная (слоёв нет), в личной базе — тоже
+  assert.equal(mk().layers, undefined);
+  assert.equal(new MemoryStore('б', { mode: 'base', files: {}, layers: true }).layers, undefined);
 });
 
 // ── личная база (MemoryStore mode: 'base') ──────────────────────────────────────────────────────

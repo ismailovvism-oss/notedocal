@@ -6,7 +6,8 @@
 // страница (DesktopApp, useVault, NotePane) не знает, что окна Qt нет.
 //
 // Режим страницы — у хранилища (store.mode), решён при входе; attachWeb передаёт его странице
-// (native.reviewOnly()). В режиме вычитки перенос, удаление и папки отвечают «недоступно».
+// (native.reviewOnly()), а с ним — папку слоёв (native.layers(): дерево кладёт её отдельно под статьями,
+// у слоя нет «Сдать автору»). В режиме вычитки перенос, удаление и папки отвечают «недоступно».
 // Чего в браузере нет вообще: голос, кнопки Claude, орфография, вложения, «открыть файл с диска».
 // Они отвечают «недоступно» — кнопки к ним скрыты (native.available() в браузере ложно), а если
 // что-то всё же вызовется, это сообщение в плашке страницы, а не исключение в консоли.
@@ -16,9 +17,9 @@ import { REVIEW_ONLY, StoreConflict, type Store } from './store.ts';
 
 const NOT_HERE = 'В браузере это недоступно';
 
-/** Подключить страницу к хранилищу: веб-замена окна и режим (вычитка или личная база) — одним местом. */
+/** Подключить страницу к хранилищу: веб-замена окна, режим (вычитка или личная база) и слои — одним местом. */
 export function attachWeb(store: Store, stores?: WebStores) {
-  attachNative(createWebLink(store), { web: true, reviewOnly: store.mode === 'review', stores });
+  attachNative(createWebLink(store), { web: true, reviewOnly: store.mode === 'review', layers: store.layers, stores });
 }
 
 type Cb = (s: string) => void;

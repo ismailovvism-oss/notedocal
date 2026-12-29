@@ -3,8 +3,10 @@
 // Режим решается при входе (open), один раз:
 //   • вычитка — в репозитории есть `.вычитка/хранилище.json` (docs/ВЫЧИТКА-ВЕБ.md): статьи лежат в папке
 //     из его поля «статьи», снимки круга правок — в `.вычитка/снимки/<статья без .md>/` (до.md, после.md,
-//     замок). Страница видит только `.md` внутри папки статей; всё прочее (инструкции, слои, снимки)
-//     в дереве не показывается. Создавать, переносить и удалять нельзя — только править текст.
+//     замок). Страница видит `.md` внутри папки статей и правила слоёв ИИ — `слои/*.md` от корня
+//     репозитория под папкой страницы «Слои» (схема путей — store.ts, «вычитка: слои»); всё прочее
+//     (инструкции, снимки) в дереве не показывается. Создавать, переносить и удалять нельзя — только
+//     править текст; у слоёв снимков круга нет.
 //   • личная база — признака нет (или в «хранилище» указана папка внутри: «владелец/название/папка»):
 //     видно всё дерево `.md` от корня, кроме служебного (части пути на точку, node_modules); пустые
 //     папки держит метка `.keep`. Перенос и удаление файла или целой папки — одной записью через Git
@@ -22,6 +24,8 @@
 
 import {
   KEEP,
+  LAYERS,
+  LAYERS_NEW,
   REVIEW_ONLY,
   StoreConflict,
   TRASH,
@@ -30,6 +34,10 @@ import {
   dirOf,
   freeName,
   isService,
+  layerFull,
+  layersFit,
+  reviewFull,
+  reviewRel,
   type Store,
   type StoreChanges,
   type StoreEntry,
@@ -126,6 +134,8 @@ export class GithubStore implements Store {
   readonly mode: StoreMode;
   /** Корень страницы в репозитории: папка статей (вычитка), папка личной базы или '' — весь репозиторий. */
   readonly root: string;
+  /** Папка страницы со слоями (`слои/` репозитория) — в вычитке; в личной базе слоёв нет. */
+  readonly layers: string | undefined;
   status: LinkStatus = 'ok';
 
   private readonly api: string;
@@ -161,6 +171,8 @@ export class GithubStore implements Store {
     this.who = s.name.trim() || 'Вычитка';
     this.root = place.root;
     this.mode = place.mode;
+    // папка статей из хранилище.json могла бы совпасть со «слои/» — тогда слоёв на странице нет
+    this.layers = place.mode === 'review' && layersFit(place.root) ? LAYERS : undefined;
     this.pollMs = opts.pollMs ?? 20000;
     this.title = place.mode === 'base' && place.root ? `${place.repo}/${place.root}` : place.repo;
   }
@@ -350,16 +362,28 @@ export class GithubStore implements Store {
 
   // ── Store ───────────────────────────────────────────────────────────────────────────────────
 
-  /** Путь в репозитории ← путь страницы (от корня). */
-  private fullOf = (rel: string) => (this.root ? `${this.root}/${rel}` : rel);
-  /** Путь страницы ← путь в репозитории (лежащий внутри корня). */
-  private relOf = (full: string) => (this.root ? full.slice(this.root.length + 1) : full);
+  /** Путь в репозитории ← путь страницы (от корня); null — у страницы такого пути нет (имя «Слои» в корне занято). */
+  private pathOf(rel: string): string | null {
+    if (this.layers) return reviewFull(rel, this.root);
+    return this.root ? `${this.root}/${rel}` : rel;
+  }
+  private fullOf = (rel: string): string => {
+    const p = this.pathOf(rel);
+    if (p === null) throw new Error(`недопустимый путь: ${rel}`);
+    return p;
+  };
+  /** Путь страницы ← путь в репозитории (того, что страница видит: isPage, keepDir). */
+  private relOf = (full: string): string => (this.layers ? (reviewRel(full, this.root) ?? full) : this.root ? full.slice(this.root.length + 1) : full);
   private inRoot = (full: string) => !this.root || full.startsWith(this.root + '/');
-  /** Файл, который видит страница: .md внутри корня; в личной базе — кроме служебного. */
+  /** Файл, который видит страница: .md внутри корня (в вычитке — и слои); в личной базе — кроме служебного. */
   private isPage(full: string): boolean {
-    if (!this.inRoot(full) || !/\.md$/i.test(full)) return false;
+    if (!/\.md$/i.test(full)) return false;
+    if (this.layers) return reviewRel(full, this.root) !== null;
+    if (!this.inRoot(full)) return false;
     return this.mode === 'review' || !isService(this.relOf(full));
   }
+  /** Слой ли это (путь страницы). */
+  private isLayer = (rel: string) => !!this.layers && layerFull(rel) !== null;
   /** Личная база: папка, которую держит метка `.keep` (путь от корня), иначе null. */
   private keepDir(full: string): string | null {
     if (this.mode !== 'base' || !this.inRoot(full) || baseOf(full) !== KEEP) return null;
@@ -401,10 +425,11 @@ export class GithubStore implements Store {
     const worker = async () => {
       while (next < paths.length && !err) {
         const rel = paths[next++];
-        if (!this.meta.has(this.fullOf(rel))) continue;
+        const full = this.pathOf(rel);
+        if (full === null || !this.meta.has(full)) continue;
         try {
-          const text = await this.fetchText(this.fullOf(rel));
-          const m = this.meta.get(this.fullOf(rel));
+          const text = await this.fetchText(full);
+          const m = this.meta.get(full);
           if (text !== null && m) out[rel] = { text, version: m.sha, mtime: m.mtime };
         } catch (e) {
           err = e;
@@ -418,6 +443,7 @@ export class GithubStore implements Store {
 
   async write(path: string, text: string, base: string | null): Promise<{ version: string; mtime: number }> {
     const full = this.fullOf(path);
+    if (!base && this.isLayer(path)) throw new Error(LAYERS_NEW);
     const r = await this.call('PUT', `contents/${enc(full)}`, {
       message: `${this.who}: правка — ${nameOf(path)}`,
       content: toBase64(text),
@@ -561,7 +587,7 @@ export class GithubStore implements Store {
   private snap = (rel: string, file: string) => `${SNAP}${stem(rel)}/${file}`;
 
   async getReview(path: string): Promise<StoreReview | null> {
-    if (this.mode !== 'review') return null; // в личной базе снимков круга нет
+    if (this.mode !== 'review' || this.isLayer(path)) return null; // в личной базе и у слоёв снимков круга нет
     const names = ['до.md', 'после.md', 'замок'].map((f) => this.snap(path, f));
     if (!names.some((p) => this.meta.has(p))) return null;
     const [before, after, lock] = await Promise.all(names.map((p) => (this.meta.has(p) ? this.fetchText(p) : Promise.resolve(null))));
@@ -571,6 +597,7 @@ export class GithubStore implements Store {
 
   async putReviewBefore(path: string, was: string, before: string): Promise<void> {
     if (this.mode !== 'review') throw new StoreConflict('В личной базе снимков вычитки нет');
+    if (this.isLayer(path)) throw new StoreConflict('У слоёв снимков вычитки нет');
     const p = this.snap(path, 'до.md');
     const m = this.meta.get(p);
     if (!m) throw new StoreConflict('Снимок «до» уже другой — обновите заметку');
@@ -586,7 +613,7 @@ export class GithubStore implements Store {
   }
 
   async dropReviewBefore(path: string): Promise<void> {
-    if (this.mode !== 'review') return;
+    if (this.mode !== 'review' || this.isLayer(path)) return;
     const p = this.snap(path, 'до.md');
     const m = this.meta.get(p);
     if (!m) return;

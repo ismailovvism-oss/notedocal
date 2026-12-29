@@ -71,6 +71,8 @@ let webOnly = false;
 /** Та же страница в режиме «только вычитка» (общая папка вычитки): создавать, переносить, удалять,
  *  заводить папки, теги, ссылки и свойства нельзя. Решает хранилище при входе (src/vychitka). */
 let reviewMode = false;
+/** Папка слоёв ИИ на странице вычитки (`Слои`, src/vychitka/store.ts); null — слоёв нет (и всегда в окне). */
+let layersDir: string | null = null;
 let webStores: WebStores | null = null;
 
 /** Хранилища, в которые входили в этом браузере (страница в браузере): кнопка слева вверху. */
@@ -123,11 +125,13 @@ const parse = <T,>(s: string): T | null => {
 };
 
 /** Окно подключилось (./bridge.ts). `opts.web` — веб-замена окна (src/vychitka/webLink.ts),
- *  `opts.reviewOnly` — её режим «только вычитка», `opts.stores` — переключатель хранилищ. */
-export function attachNative(l: QtLink, opts?: { web?: boolean; reviewOnly?: boolean; stores?: WebStores }) {
+ *  `opts.reviewOnly` — её режим «только вычитка», `opts.layers` — папка слоёв в нём, `opts.stores` —
+ *  переключатель хранилищ. */
+export function attachNative(l: QtLink, opts?: { web?: boolean; reviewOnly?: boolean; layers?: string; stores?: WebStores }) {
   link = l;
   webOnly = !!opts?.web;
   reviewMode = webOnly && !!opts?.reviewOnly;
+  layersDir = reviewMode && opts?.layers ? opts.layers : null;
   webStores = webOnly ? (opts?.stores ?? null) : null;
   l.voiceEvent.connect((s) => {
     const e = parse<VoiceEvent>(s);
@@ -380,6 +384,10 @@ export const native = {
   web: () => webOnly,
   /** Страница в браузере в режиме «только вычитка»: правится один текст статьи. В личной базе и в окне — false. */
   reviewOnly: () => reviewMode,
+  /** Папка слоёв ИИ на странице вычитки (правила, по которым работает ИИ читательницы); null — нет. */
+  layers: () => layersDir,
+  /** Заметка хранилища (путь в нём) — правило слоя, а не статья: без «Сдать автору». */
+  isLayer: (vaultPath: string | undefined) => !!layersDir && !!vaultPath && vaultPath.startsWith(layersDir + '/'),
   /** Переключатель хранилищ страницы в браузере; null — в окне и в примере. */
   webStores: () => webStores,
   voice: (cmd: { op: 'start'; id: string; lang: string; mic: string } | { op: 'mic'; mic: string } | { op: 'pause' | 'resume' | 'stop' }) =>

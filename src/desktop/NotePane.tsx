@@ -373,8 +373,10 @@ export function NotePane({
   };
   useEffect(() => setMoving(null), [note.id]);
   // «Сдать автору» — только на странице вычитки в браузере: общее замечание `Автору · Сдано`
-  // (remarks.ts, handIn); сдана ли — по его наличию. Не всё принято — переспрос (./HandIn.tsx)
-  const canHandIn = native.web() && native.reviewOnly() && !!filePath;
+  // (remarks.ts, handIn); сдана ли — по его наличию. Не всё принято — переспрос (./HandIn.tsx).
+  // У правил слоя ИИ (папка «Слои») сдавать нечего: их правка и так уходит автору
+  const layer = native.isLayer(note.vault?.path);
+  const canHandIn = native.web() && native.reviewOnly() && !!filePath && !layer;
   const handed = useMemo(() => remarks.some(handedIn), [remarks]);
   const [handing, setHanding] = useState(false);
   useEffect(() => setHanding(false), [note.id]);
@@ -774,6 +776,11 @@ export function NotePane({
           <button className="dk-review-chip" title={`Правки Claude: осталось решить ${fixCount} из ${Math.max(total, fixCount)}. Щелчок — к следующей`} onClick={goNext}>
             ✓ {fixCount} ↓
           </button>
+        )}
+        {layer && (
+          <span className="dk-layer-chip small" title="Правила слоя: по ним работает ИИ. Поправите — правка уйдёт автору">
+            правила для ИИ
+          </span>
         )}
         {canHandIn && (
           <button

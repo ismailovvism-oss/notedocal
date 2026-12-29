@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { createWebLink } from '../src/vychitka/webLink.ts';
 import { StoreConflict } from '../src/vychitka/store.ts';
-import { STAND_USERS, seed, startStand } from './vychitka-stand.mjs';
+import { DEMO_LAYERS, STAND_USERS, seed, startStand } from './vychitka-stand.mjs';
 
 const AMINA = STAND_USERS[0];
 const MARYAM = STAND_USERS[1];
@@ -175,13 +175,13 @@ test('читатель: подключён — имя из .вычитка/чи�
 
 // ── вычитка (review) ───────────────────────────────────────────────────────────────────────────
 
-test('вычитка: видны только .md папки «статьи»; правка со сверкой версии; чужая между — конфликт', async (t) => {
+test('вычитка: видны .md папки «статьи» и «Слои»; правка со сверкой версии; чужая между — конфликт', async (t) => {
   const { open, fs, uid } = await env(t);
   const st = await open('vychitka');
   assert.equal(st.mode, 'review');
   assert.equal(st.title, 'Вычитка');
   const list = await st.list();
-  assert.deepEqual(list.map((e) => e.path), [ART]);
+  assert.deepEqual(list.map((e) => `${e.kind}:${e.path}`), ['dir:Слои', `md:${ART}`, 'md:Слои/оживлятор.md', 'md:Слои/понятность.md']);
   const got = await st.read([ART]);
   assert.match(got[ART].text, /Можно ли проклинать/);
   const w = await st.write(ART, got[ART].text + '\nправка', got[ART].version);
@@ -258,6 +258,98 @@ test('опрос: запрос изменений приносит чужую п
   assert.equal(seen.length, n);
   await st.poll(true);
   assert.deepEqual(seen.at(-1).removed, ['Новая.md']);
+});
+
+// ── вычитка: «Слои» ────────────────────────────────────────────────────────────────────────────
+
+const LAYER = 'Слои/оживлятор.md'; // путь страницы
+const LAYER_FULL = 'слои/оживлятор.md'; // путь в коллекции
+
+test('слои: «Слои/x.md» ↔ «слои/x.md»; правка — со сверкой версии и подписью; новый, перенос, удаление — отказ; снимков нет', async (t) => {
+  const { open, fs, uid } = await env(t);
+  fs.put(uid, 'vychitka', 'слои/Вложенная/глубже.md', 'не слой');
+  fs.put(uid, 'vychitka', 'слои/.черновик.md', 'служебное');
+  fs.put(uid, 'vychitka', 'слои/схема.txt', 'не .md');
+  const st = await open('vychitka');
+  assert.equal(st.layers, 'Слои');
+  const pages = (await st.list()).map((e) => `${e.kind}:${e.path}`);
+  assert.ok(pages.includes('dir:Слои') && pages.includes(`md:${LAYER}`) && pages.includes('md:Слои/понятность.md'));
+  assert.ok(!pages.some((p) => /Вложенная|черновик|схема/.test(p)), 'только .md прямо в слои/, без служебного');
+  const got = await st.read([LAYER]);
+  assert.equal(got[LAYER].text, DEMO_LAYERS[LAYER_FULL]);
+  const w = await st.write(LAYER, got[LAYER].text + '| Новый приём | было | стало |\n', got[LAYER].version);
+  assert.ok(fs.get(uid, 'vychitka', LAYER_FULL).text.endsWith('| Новый приём | было | стало |\n'));
+  assert.equal(fs.get(uid, 'vychitka', LAYER_FULL).by, 'Амина');
+  assert.equal(fs.get(uid, 'vychitka', 'статьи/Слои/оживлятор.md'), null, 'в папку статей не попало');
+  // автор (мост) поправил слой — запись от старой версии отвергнута, его текст цел
+  fs.put(uid, 'vychitka', LAYER_FULL, 'от автора');
+  await assert.rejects(st.write(LAYER, 'моё', w.version), StoreConflict);
+  assert.equal(fs.get(uid, 'vychitka', LAYER_FULL).text, 'от автора');
+  // новый слой, перенос, удаление — отказ; ничего не записано
+  await assert.rejects(st.write('Слои/новый.md', 'х', null), /новых файлов не заводят/);
+  assert.equal(fs.get(uid, 'vychitka', 'слои/новый.md'), null);
+  await assert.rejects(st.move(LAYER, 'Слои/другое.md'), /недоступно/);
+  await assert.rejects(st.remove(LAYER), /недоступно/);
+  const link = createWebLink(st);
+  assert.ok((await call(link, 'vaultMove', JSON.stringify({ from: LAYER, to: 'Слои/другое.md' }))).error);
+  assert.ok((await call(link, 'vaultDelete', LAYER)).error);
+  assert.equal(fs.get(uid, 'vychitka', LAYER_FULL).text, 'от автора');
+  // у слоя круга нет, даже если в снимках что-то лежит по похожему пути
+  fs.put(uid, 'vychitka', '.вычитка/снимки/Слои/оживлятор/до.md', 'было');
+  await st.poll(true);
+  assert.equal(await st.getReview(LAYER), null);
+  assert.deepEqual(await call(link, 'reviewState', `${st.title}/${LAYER}`), { lock: false, before: null, after: null });
+  await assert.rejects(st.putReviewBefore(LAYER, 'было', 'х'), StoreConflict);
+  await st.dropReviewBefore(LAYER);
+  assert.equal(fs.get(uid, 'vychitka', '.вычитка/снимки/Слои/оживлятор/до.md').text, 'было');
+});
+
+test('слои: статья или папка статей с именем «Слои» не путается со слоями — её не видно и не записать', async (t) => {
+  const { open, fs, uid } = await env(t);
+  fs.put(uid, 'vychitka', 'статьи/Слои/оживлятор.md', 'статья в папке «Слои»');
+  fs.put(uid, 'vychitka', 'статьи/слои.md', 'статья «слои»');
+  const st = await open('vychitka');
+  const md = (await st.list()).filter((e) => e.kind === 'md').map((e) => e.path);
+  assert.deepEqual(md, [ART, LAYER, 'Слои/понятность.md']);
+  assert.equal((await st.read([LAYER]))[LAYER].text, DEMO_LAYERS[LAYER_FULL], 'по пути «Слои/…» — слой, не статья');
+  await assert.rejects(st.write('слои.md', 'х', null), /недопустимый путь/);
+  await assert.rejects(st.write('Слои/Глубже/x.md', 'х', null), /недопустимый путь/);
+  assert.equal(fs.get(uid, 'vychitka', 'статьи/Слои/оживлятор.md').text, 'статья в папке «Слои»');
+  assert.equal(fs.get(uid, 'vychitka', 'статьи/слои.md').text, 'статья «слои»');
+});
+
+test('слои: чужая правка, новый и убранный слой приходят опросом под «Слои»', async (t) => {
+  const { open, fs, uid } = await env(t);
+  const st = await open('vychitka');
+  const link = createWebLink(st);
+  const events = [];
+  link.vaultEvent.connect((x) => events.push(JSON.parse(x)));
+  await call(link, 'vaultScan');
+  fs.put(uid, 'vychitka', LAYER_FULL, 'автор поправил слой');
+  fs.put(uid, 'vychitka', 'слои/антиии.md', '# Антиии\n');
+  await st.poll();
+  assert.deepEqual(events.at(-1).changed.map((e) => e.path).sort(), [LAYER, 'Слои/антиии.md'].sort());
+  assert.equal((await call(link, 'vaultRead', JSON.stringify([LAYER])))[LAYER], 'автор поправил слой');
+  // правка страницы — от версии, пришедшей опросом
+  assert.ok(!(await call(link, 'vaultWrite', JSON.stringify({ path: LAYER, text: 'читательница поправила' }))).error);
+  assert.equal(fs.get(uid, 'vychitka', LAYER_FULL).text, 'читательница поправила');
+  fs.remove(uid, 'vychitka', 'слои/антиии.md');
+  await st.poll(true);
+  assert.deepEqual(events.at(-1).removed, ['Слои/антиии.md']);
+});
+
+test('слои: в «Моих заметках» их нет — папка «слои» там обычная, пути как есть', async (t) => {
+  const { open, fs, uid } = await env(t);
+  fs.put(uid, 'zametki', 'слои/моё.md', 'просто заметка');
+  const st = await open('zametki');
+  assert.equal(st.layers, undefined);
+  const list = (await st.list()).map((e) => `${e.kind}:${e.path}`);
+  assert.ok(list.includes('dir:слои') && list.includes('md:слои/моё.md') && !list.some((p) => p.includes('Слои')));
+  await st.write('Слои/новая.md', 'новая', null); // в личной базе новые заметки можно, путь не переводится
+  assert.equal(fs.get(uid, 'zametki', 'Слои/новая.md').text, 'новая');
+  assert.equal(fs.get(uid, 'zametki', 'слои/новая.md'), null);
+  await st.move('слои/моё.md', 'Входящие/моё.md');
+  assert.equal(fs.get(uid, 'zametki', 'Входящие/моё.md').text, 'просто заметка');
 });
 
 test('опрос: тихая коллекция — каждый опрос одно чтение, тексты не перечитываются', async (t) => {

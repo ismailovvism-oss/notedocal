@@ -455,6 +455,9 @@ body.dk-dragging-y { cursor: row-resize; user-select: none; }
 .dk-node-acts button:hover { background: var(--bg); color: var(--text); }
 .dk-node-more { display: block; padding: 4px 0; }
 .dk-tree-foot { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 8px 6px 0; }
+/* страница вычитки в браузере: «Слои» (правила для ИИ) — отдельно, под статьями */
+.dk-tree-layers { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+.dk-tree-layers-head { padding: 0 6px 4px; line-height: 1.35; }
 .dk-chosen { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .dk-chosen .kb-tag { border: none; cursor: pointer; }
 
@@ -1294,6 +1297,8 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
 }
 .dk-hand-chip:hover { background: color-mix(in srgb, #7b5cc4 22%, transparent); }
 .dk-hand-chip.done { border-color: color-mix(in srgb, #2e8b57 50%, var(--border)); background: color-mix(in srgb, #2e8b57 12%, transparent); color: #2e8b57; }
+/* вычитка в браузере: открыт слой ИИ (папка «Слои») — метка вместо «Сдать автору» */
+.dk-layer-chip { color: var(--muted); border: 1px dashed var(--border); border-radius: 999px; padding: 1px 9px; margin-inline-end: 6px; white-space: nowrap; cursor: default; }
 /* ушли со статьи, не решив все правки: внизу окна, само уходит через 20 с */
 .dk-remind {
   position: fixed;

@@ -2,9 +2,10 @@
 // Договорённость — docs/ВЫЧИТКА-FIREBASE.md; запросы — ./firestoreRest.ts (общий с помощником).
 //
 // Два места одного читателя:
-//   • «Вычитка» — коллекция users/{uid}/vychitka, режим review: видны только .md папки «статьи»,
-//     снимки круга — `.вычитка/снимки/<статья без .md>/` (до.md, после.md, замок), как в общей папке;
-//     создавать, переносить и удалять нельзя — только править текст;
+//   • «Вычитка» — коллекция users/{uid}/vychitka, режим review: видны .md папки «статьи» и правила слоёв
+//     ИИ — `слои/*.md` под папкой страницы «Слои» (схема путей — store.ts, «вычитка: слои»); снимки круга
+//     статей — `.вычитка/снимки/<статья без .md>/` (до.md, после.md, замок), как в общей папке, у слоёв
+//     снимков нет; создавать, переносить и удалять нельзя — только править текст;
 //   • «Мои заметки» — users/{uid}/zametki, режим base: всё дерево .md, перенос и удаление файла или
 //     папки — одним commit (создать новое с exists=false + удалить старое с updateTime), удалённое —
 //     в `.trash/`, пустая папка — метка `.keep`.
@@ -21,6 +22,8 @@
 
 import {
   KEEP,
+  LAYERS,
+  LAYERS_NEW,
   REVIEW_ONLY,
   StoreConflict,
   TRASH,
@@ -29,6 +32,9 @@ import {
   dirOf,
   freeName,
   isService,
+  layerFull,
+  reviewFull,
+  reviewRel,
   type Store,
   type StoreChanges,
   type StoreEntry,
@@ -106,6 +112,8 @@ export class FirestoreStore implements Store {
   readonly root: string;
   readonly coll: string;
   readonly place: Place;
+  /** Папка страницы со слоями (`слои/` коллекции) — в вычитке; в заметках слоёв нет. */
+  readonly layers: string | undefined;
 
   private readonly rest: FirestoreRest;
   private readonly who: string;
@@ -135,6 +143,7 @@ export class FirestoreStore implements Store {
     this.coll = `users/${s.uid}/${s.place}`;
     this.mode = s.place === 'vychitka' ? 'review' : 'base';
     this.root = s.place === 'vychitka' ? ARTICLES : '';
+    this.layers = s.place === 'vychitka' ? LAYERS : undefined;
     this.who = s.name.trim() || 'Вычитка';
     this.title = s.title ?? placeTitle(s.place);
     this.pollMs = opts.pollMs ?? 15000;
@@ -231,13 +240,27 @@ export class FirestoreStore implements Store {
 
   // ── Store ───────────────────────────────────────────────────────────────────────────────────
 
-  private fullOf = (rel: string) => (this.root ? `${this.root}/${rel}` : rel);
-  private relOf = (full: string) => (this.root ? full.slice(this.root.length + 1) : full);
+  /** Путь в коллекции ← путь страницы; null — у страницы такого пути нет (имя «Слои» в корне занято). */
+  private pathOf(rel: string): string | null {
+    if (this.layers) return reviewFull(rel, this.root);
+    return this.root ? `${this.root}/${rel}` : rel;
+  }
+  private fullOf = (rel: string): string => {
+    const p = this.pathOf(rel);
+    if (p === null) throw new Error(`недопустимый путь: ${rel}`);
+    return p;
+  };
+  /** Путь страницы ← путь в коллекции (того, что страница видит: isPage, keepDir). */
+  private relOf = (full: string): string => (this.layers ? (reviewRel(full, this.root) ?? full) : this.root ? full.slice(this.root.length + 1) : full);
   private inRoot = (full: string) => !this.root || full.startsWith(this.root + '/');
   private isPage(full: string): boolean {
-    if (!this.inRoot(full) || !/\.md$/i.test(full)) return false;
+    if (!/\.md$/i.test(full)) return false;
+    if (this.layers) return reviewRel(full, this.root) !== null;
+    if (!this.inRoot(full)) return false;
     return this.mode === 'review' || !isService(this.relOf(full));
   }
+  /** Слой ли это (путь страницы). */
+  private isLayer = (rel: string) => !!this.layers && layerFull(rel) !== null;
   private keepDir(full: string): string | null {
     if (this.mode !== 'base' || !this.inRoot(full) || baseOf(full) !== KEEP) return null;
     const d = dirOf(this.relOf(full));
@@ -269,11 +292,12 @@ export class FirestoreStore implements Store {
   }
 
   async read(paths: string[]): Promise<Record<string, StoreFile>> {
-    const fulls = paths.map((p) => this.fullOf(p)).filter((p) => this.meta.has(p));
+    const fulls = paths.map((p) => this.pathOf(p)).filter((p): p is string => p !== null && this.meta.has(p));
     await this.fetchTexts(fulls);
     const out: Record<string, StoreFile> = {};
     for (const rel of paths) {
-      const full = this.fullOf(rel);
+      const full = this.pathOf(rel);
+      if (full === null) continue;
       const m = this.meta.get(full);
       const t = this.texts.get(full);
       if (m && t && t.version === m.version) out[rel] = { text: t.text, version: m.version, mtime: m.mtime };
@@ -295,7 +319,9 @@ export class FirestoreStore implements Store {
   }
 
   async write(path: string, text: string, base: string | null): Promise<{ version: string; mtime: number }> {
-    const full = this.fullOf(cleanPath(path));
+    const rel = cleanPath(path);
+    const full = this.fullOf(rel);
+    if (base === null && this.isLayer(rel)) throw new Error(LAYERS_NEW);
     let from = base;
     const cur = this.meta.get(full);
     if (from !== null && cur && this.renamed.get(full) === from) from = cur.version; // правка сразу после переноса
@@ -442,7 +468,7 @@ export class FirestoreStore implements Store {
    *  прямо — не чаще раза за период опроса (3 чтения), иначе полоска «Claude правит» висела бы до
    *  полного списка. */
   async getReview(path: string): Promise<StoreReview | null> {
-    if (this.mode !== 'review') return null;
+    if (this.mode !== 'review' || this.isLayer(path)) return null; // у слоёв круга нет
     const names = ['до.md', 'после.md', 'замок'].map((f) => this.snap(path, f));
     if (!names.some((p) => this.meta.has(p))) return null;
     await this.fetchTexts(names.filter((p) => this.meta.has(p)));
@@ -475,6 +501,7 @@ export class FirestoreStore implements Store {
 
   async putReviewBefore(path: string, was: string, before: string): Promise<void> {
     if (this.mode !== 'review') throw new StoreConflict('В личной базе снимков вычитки нет');
+    if (this.isLayer(path)) throw new StoreConflict('У слоёв снимков вычитки нет');
     const p = this.snap(path, 'до.md');
     const bad = () => new StoreConflict('Снимок «до» уже другой — обновите заметку');
     if (!this.meta.has(p) || (await this.fetchText(p)) !== was) throw bad();
@@ -489,7 +516,7 @@ export class FirestoreStore implements Store {
   }
 
   async dropReviewBefore(path: string): Promise<void> {
-    if (this.mode !== 'review') return;
+    if (this.mode !== 'review' || this.isLayer(path)) return;
     const p = this.snap(path, 'до.md');
     const m = this.meta.get(p);
     if (!m) return;

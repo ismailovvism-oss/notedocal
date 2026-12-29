@@ -1,8 +1,11 @@
 // Хранилище в памяти: для демонстрации и тестов. После перезагрузки страницы всё возвращается
 // к начальному состоянию. Ведёт себя как GithubStore: служебное (на точку) в список не попадает,
-// удалённое уходит в `.trash/`, перенос сохраняет версию.
+// удалённое уходит в `.trash/`, перенос сохраняет версию. Пути здесь — сразу пути страницы: слои
+// (seed.layers) лежат прямо под `Слои/`, без перевода в `слои/`.
 
 import {
+  LAYERS,
+  LAYERS_NEW,
   REVIEW_ONLY,
   StoreConflict,
   TRASH,
@@ -11,6 +14,7 @@ import {
   dirOf,
   freeName,
   isService,
+  layerFull,
   type Store,
   type StoreEntry,
   type StoreFile,
@@ -27,6 +31,8 @@ export interface MemorySeed {
   reviews?: Record<string, StoreReview>;
   /** Режим страницы; по умолчанию — вычитка (демо). */
   mode?: StoreMode;
+  /** В вычитке файлы `Слои/*.md` — правила слоёв ИИ (store.ts, «вычитка: слои»). */
+  layers?: boolean;
 }
 
 const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/');
@@ -34,6 +40,7 @@ const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/');
 export class MemoryStore implements Store {
   readonly title: string;
   readonly mode: StoreMode;
+  readonly layers: string | undefined;
   private files = new Map<string, { text: string; n: number; mtime: number }>();
   private dirs = new Set<string>();
   private reviews = new Map<string, StoreReview>();
@@ -42,6 +49,7 @@ export class MemoryStore implements Store {
   constructor(title: string, seed: MemorySeed) {
     this.title = title;
     this.mode = seed.mode ?? 'review';
+    this.layers = this.mode === 'review' && seed.layers ? LAYERS : undefined;
     const now = Math.floor(Date.now() / 1000);
     for (const [p, text] of Object.entries(seed.files)) this.files.set(p, { text, n: ++this.counter, mtime: now });
     for (const d of seed.dirs ?? []) this.dirs.add(d);
@@ -72,6 +80,7 @@ export class MemoryStore implements Store {
 
   async write(path: string, text: string, base: string | null): Promise<{ version: string; mtime: number }> {
     const cur = this.files.get(path);
+    if (!cur && this.isLayer(path)) throw new Error(LAYERS_NEW);
     if ((cur ? String(cur.n) : null) !== base) throw new StoreConflict();
     const mtime = Math.floor(Date.now() / 1000);
     const n = ++this.counter;
@@ -88,6 +97,7 @@ export class MemoryStore implements Store {
   private base() {
     if (this.mode !== 'base') throw new Error(REVIEW_ONLY);
   }
+  private isLayer = (p: string) => !!this.layers && layerFull(p) !== null;
   /** Всё под путём — на новое место; версия и время файлов те же. Папка, откуда ушли, остаётся. */
   private relocate(from: string, to: string) {
     for (const [p, f] of [...this.files]) {
@@ -135,6 +145,7 @@ export class MemoryStore implements Store {
   }
 
   async getReview(path: string): Promise<StoreReview | null> {
+    if (this.isLayer(path)) return null; // у слоёв круга нет
     const r = this.reviews.get(path);
     return r ? { ...r } : null;
   }

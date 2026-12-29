@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseRemarks } from '../src/lib/kb/remarks.ts';
 import { DEMO_TEXTS } from '../src/vychitka/demo.ts';
-import { blobSha, seed, startStand } from './vychitka-stand.mjs';
+import { DEMO_LAYERS, blobSha, seed, startStand } from './vychitka-stand.mjs';
 
 const ART = 'статьи/Амина/Можно ли проклинать грешника.md';
 const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
@@ -49,7 +49,7 @@ const raw = (s, method, path, headers = AUTH, body) =>
     r.end(body);
   });
 
-test('посев: демо-папка — статья Амины из demo.ts («до», 4 открытых замечания) и заметка Марьям', () => {
+test('посев: демо-папка — статья Амины из demo.ts («до», 4 открытых замечания), заметка Марьям и слои', () => {
   const dir = join(tmp(), 'общая');
   seed(dir);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, '.вычитка', 'хранилище.json'), 'utf8')), { версия: 1, статьи: 'статьи' });
@@ -57,6 +57,7 @@ test('посев: демо-папка — статья Амины из demo.ts (
   assert.equal(art, DEMO_TEXTS.before, 'арабский и всё остальное — как в demo.ts, байт в байт');
   assert.deepEqual(parseRemarks(art).map((r) => r.status), ['open', 'open', 'open', 'open']);
   assert.ok(existsSync(join(dir, 'статьи', 'Марьям', 'О намерении.md')));
+  for (const [rel, text] of Object.entries(DEMO_LAYERS)) assert.equal(readFileSync(join(dir, ...rel.split('/')), 'utf8'), text);
 });
 
 test('дерево: файлы с path/type/sha/size, sha как у git-blob, .git не виден, кириллица как есть', async (t) => {
@@ -67,14 +68,14 @@ test('дерево: файлы с path/type/sha/size, sha как у git-blob, .g
   assert.equal(r.status, 200);
   const j = await r.json();
   const blobs = j.tree.filter((x) => x.type === 'blob');
-  assert.deepEqual(blobs.map((x) => x.path), ['.вычитка/хранилище.json', 'статьи/Марьям/О намерении.md', ART].sort());
+  assert.deepEqual(blobs.map((x) => x.path), ['.вычитка/хранилище.json', 'статьи/Марьям/О намерении.md', ART, ...Object.keys(DEMO_LAYERS)].sort());
   assert.ok(!j.tree.some((x) => x.path.startsWith('.git')));
   const art = blobs.find((x) => x.path === ART);
   const buf = readFileSync(join(dir, ...ART.split('/')));
   assert.equal(art.size, buf.length);
   assert.equal(art.sha, createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex'));
   assert.equal(art.sha, blobSha(buf));
-  assert.deepEqual(j.tree.filter((x) => x.type === 'tree').map((x) => x.path).sort(), ['.вычитка', 'статьи', 'статьи/Марьям', 'статьи/Амина'].sort());
+  assert.deepEqual(j.tree.filter((x) => x.type === 'tree').map((x) => x.path).sort(), ['.вычитка', 'статьи', 'статьи/Марьям', 'статьи/Амина', 'слои'].sort());
 });
 
 test('чтение: base64 с путём в процентной кодировке; нет файла — 404; папка — список', async (t) => {

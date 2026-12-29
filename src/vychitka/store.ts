@@ -6,8 +6,9 @@
 // Поэтому здесь нет ничего про Qt, и всё асинхронное.
 //
 // Режим хранилища решается один раз, при входе (GithubStore.open), и дальше только читается:
-//   • review — общая папка вычитки (`.вычитка/хранилище.json`): видна одна папка статей, правится
-//     только текст, есть снимки круга правок; создавать, переносить и удалять нельзя;
+//   • review — общая папка вычитки (`.вычитка/хранилище.json`): видна папка статей и рядом — «Слои»
+//     (правила слоёв ИИ, раздел «вычитка: слои» ниже), правится только текст, у статей есть снимки
+//     круга правок; создавать, переносить и удалять нельзя;
 //   • base — личная база заметок: всё дерево .md, можно создавать, переносить, удалять, заводить папки.
 //
 // Договорённости, общие для обоих хранилищ:
@@ -68,6 +69,8 @@ export interface Store {
   readonly title: string;
   /** Режим страницы — решён при входе и больше не меняется. */
   readonly mode: StoreMode;
+  /** Папка страницы с правилами слоёв ИИ (LAYERS) — только в режиме вычитки; нет — слоёв нет. */
+  readonly layers?: string;
   list(): Promise<StoreEntry[]>;
   /** Тексты файлов; нет файла — нет ключа в ответе. */
   read(paths: string[]): Promise<Record<string, StoreFile>>;
@@ -117,6 +120,54 @@ export function cleanPath(p: string): string {
 
 /** Служебное: любая часть пути на точку (`.trash`, `.вычитка`, `.obsidian`, `.keep`) или node_modules. */
 export const isService = (rel: string) => rel.split('/').some((x) => x.startsWith('.') || x === 'node_modules');
+
+// ── вычитка: слои ──────────────────────────────────────────────────────────────────────────────
+//
+// В режиме вычитки рядом со статьями видны правила слоёв ИИ (замечания, понятность, оживлятор…): по ним
+// работает ИИ читательницы, она учится по их таблицам приёмов и может их поправить — правка уходит
+// автору мостом. Схема путей одна у всех хранилищ и однозначна в обе стороны:
+//   • страница `Слои/<файл>.md` ↔ хранилище `слои/<файл>.md` от корня (коллекции vychitka, репозитория):
+//     только .md прямо в `слои/` — без вложенных папок и без служебного (на точку);
+//   • любой другой путь страницы ↔ `<папка статей>/<путь>`, как было.
+// Имя «Слои» в корне страницы занято слоями: статья или папка статей с этим именем (`статьи/Слои/…`,
+// `статьи/Слои.md`, в любом регистре) на страницу не попадает и записью не достаётся — иначе две разные
+// вещи получили бы один путь (а `Слои.md` рядом с папкой `Слои` дерево вложило бы одно в другое).
+// Слои только правят: новый файл, перенос и удаление — отказ (как у статей); снимков круга у них нет.
+
+/** Папка слоёв на странице. */
+export const LAYERS = 'Слои';
+/** Папка слоёв в хранилище — от корня коллекции или репозитория. */
+export const LAYERS_DIR = 'слои';
+/** Отказ: страница пробует завести новый файл в «Слоях». */
+export const LAYERS_NEW = 'В «Слоях» новых файлов не заводят — только правят те, что есть';
+
+const layerName = (name: string) => !!name && !name.includes('/') && !name.startsWith('.') && /\.md$/i.test(name);
+/** Путь страницы → путь слоя в хранилище (`Слои/x.md` → `слои/x.md`); не слой — null. */
+export const layerFull = (rel: string): string | null =>
+  rel.startsWith(LAYERS + '/') && layerName(rel.slice(LAYERS.length + 1)) ? `${LAYERS_DIR}/${rel.slice(LAYERS.length + 1)}` : null;
+/** Путь в хранилище → путь слоя на странице (`слои/x.md` → `Слои/x.md`); не слой — null. */
+export const layerRel = (full: string): string | null =>
+  full.startsWith(LAYERS_DIR + '/') && layerName(full.slice(LAYERS_DIR.length + 1)) ? `${LAYERS}/${full.slice(LAYERS_DIR.length + 1)}` : null;
+/** Путь от папки статей, чьё имя в корне страницы занято слоями (`Слои/…`, `слои.md`). */
+export const takenByLayers = (rel: string) => rel.split('/')[0].replace(/\.md$/i, '').toLowerCase() === LAYERS.toLowerCase();
+/** Слои показываются, только если их папка не пересекается с папкой статей (у GitHub её задаёт хранилище.json). */
+export const layersFit = (articles: string) => {
+  const a = articles.toLowerCase();
+  return !!a && a !== LAYERS_DIR && !a.startsWith(LAYERS_DIR + '/') && !LAYERS_DIR.startsWith(a + '/');
+};
+
+/** Вычитка со слоями: путь в хранилище ← путь страницы; null — у страницы такого пути нет. */
+export function reviewFull(rel: string, articles: string): string | null {
+  return layerFull(rel) ?? (takenByLayers(rel) ? null : `${articles}/${rel}`);
+}
+/** Вычитка со слоями: путь страницы ← путь в хранилище; null — страница этот файл не видит. */
+export function reviewRel(full: string, articles: string): string | null {
+  const l = layerRel(full);
+  if (l) return l;
+  if (!full.startsWith(articles + '/')) return null;
+  const rel = full.slice(articles.length + 1);
+  return takenByLayers(rel) ? null : rel;
+}
 
 /** Свободное имя в корзине: «Заметка.md», «Заметка (2).md», … (как у papka.py). taken — занято ли. */
 export function freeName(name: string, taken: (candidate: string) => boolean): string {
