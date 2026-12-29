@@ -109,6 +109,71 @@ test('«показать»: пояснение слоя не выдаётся з
   assert.match(run(['все', file, '--без-git']).out, /учтено.*\n.*Замечание: Правка слоя · антиии\n.*✓ Claude: убрал канцелярит/);
 });
 
+// ── замечание автору (`Автору · …`): ИИ читательницы его не выполняет ─────────────────────────
+
+test('автору: ставит замечание автору к абзацу; в «ждут» его нет, ответить нельзя, «готово» его не считает открытым', () => {
+  const { file } = shared();
+  const r = run(['автору', file, 'Проклинать конкретного', 'тут довод непонятен, переделайте', '--без-git']);
+  ok(r);
+  assert.match(r.out, /замечание автору — к строке 9/);
+  const au = parseRemarks(body(file)).find((x) => x.text.startsWith('Автору ·'));
+  assert.ok(au, 'замечание автору есть');
+  assert.deepEqual([au.kind, au.status, au.text], ['par', 'open', 'Автору · тут довод непонятен, переделайте']);
+  assert.ok(au.anchor.startsWith('Проклинать конкретного человека нельзя.'));
+  // и общее «Сдано» со страницы — тоже не для ИИ
+  writeFileSync(file, body(file) + '\n%%замечания\n1. Автору · Сдано: всё приняла\n%%\n');
+
+  const waits = run([file, '--без-git']);
+  ok(waits);
+  assert.ok(!waits.out.includes('довод непонятен') && !waits.out.includes('Сдано'), waits.out);
+  assert.equal((waits.out.match(/^── /gm) ?? []).length, 4, 'ждут ИИ — четыре замечания из посева');
+  assert.match(waits.out, /Замечаний автору — 2/);
+  assert.match(run(['все', file, '--без-git']).out, /автору — ИИ не выполняет · строка 9: .*\nЗамечание: Автору · тут довод непонятен/);
+
+  const was = body(file);
+  const n = parseRemarks(was).find((x) => x.text.startsWith('Автору · тут')).n;
+  for (const key of [String(n), 'k' + createHash('sha1').update(`par||${au.text}`).digest('hex').slice(0, 4)]) {
+    const no = run(['ответ', file, key, 'сделано', 'переделал', '--без-git']);
+    assert.notEqual(no.code, 0, key);
+    assert.match(no.err, /читательницы автору.*ИИ его не выполняет/s);
+  }
+  assert.equal(body(file), was, 'отказ — файл не тронут');
+
+  const start = run(['начать', file, '--без-git']);
+  ok(start);
+  assert.ok(!start.out.includes('довод непонятен'));
+  const done = run(['готово', file, '--без-git']);
+  ok(done);
+  assert.match(done.out, /осталось открытых 4; автору \(их решает автор\) — 2\./);
+});
+
+test('автору: без текста — подсказка; место неоднозначное — ошибка; «Автору ·» в тексте не удваивается', () => {
+  const { file } = shared();
+  const none = run(['автору', file, '9', '', '--без-git']);
+  assert.notEqual(none.code, 0);
+  assert.match(none.err, /автору <файл\.md> <место>/);
+  const nowhere = run(['автору', file, 'Нет такого абзаца', 'текст', '--без-git']);
+  assert.notEqual(nowhere.code, 0);
+  assert.match(nowhere.err, /Нет абзаца/);
+  ok(run(['автору', file, 'Тот факт', 'Автору · учтите сноску\nпро Бухари', '--без-git']));
+  assert.ok(parseRemarks(body(file)).some((x) => x.text === 'Автору · учтите сноску про Бухари'));
+});
+
+test('обычный файл (у автора): замечание читательницы автору — в списке с пометкой, ответить можно', () => {
+  const dir = tmp();
+  const f = join(dir, 'статья.md');
+  writeFileSync(f, 'Абзац.\n\n{>>Автору · довод непонятен<<}\n\nВторой.\n\n{>>слабо<<}\n\n%%замечания\n1. Автору · Сдано: всё\n%%\n');
+  const home = join(tmp(), 'rev');
+  const r = run([f], { review: home });
+  ok(r);
+  assert.match(r.out, /открыто · \(читательница — автору\) · строка 1: «Абзац\.»\nЗамечание: Автору · довод непонятен/);
+  assert.match(r.out, /открыто · \(читательница — автору\) · общее, ко всему тексту\nЗамечание: Автору · Сдано: всё/);
+  assert.match(r.out, /Замечание: слабо/);
+  assert.ok(!r.out.includes('Замечаний автору —'));
+  ok(run(['ответ', f, '2', 'вопрос', 'Что именно непонятно?'], { review: home }));
+  assert.deepEqual(states(f), [['Автору · Сдано: всё', 'open'], ['Автору · довод непонятен', 'ask'], ['слабо', 'open']]);
+});
+
 test('причина: место по номеру строки; неоднозначное и несуществующее — ошибка со списком', () => {
   const { file } = shared();
   const a = run(['причина', file, '9', 'приём — сделал', '--без-git']);
@@ -350,5 +415,10 @@ test('сборка: вычитка.mjs одним файлом проходит 
   ok(run2('готово', file, '--без-git'));
   assert.ok(existsSync(join(root, SNAP, 'после.md')) && !existsSync(join(root, SNAP, 'замок')));
   assert.deepEqual(states(file).map((x) => x[1]), ['done', 'open', 'open', 'done', 'open']);
+  ok(run2('автору', file, 'Тот факт', 'учтите сноску', '--без-git'));
+  assert.ok(parseRemarks(body(file)).some((x) => x.text === 'Автору · учтите сноску' && x.status === 'open'));
+  const waits = run2(file, '--без-git');
+  ok(waits);
+  assert.ok(!waits.out.includes('учтите сноску'));
   rmSync(dirname(out), { recursive: true, force: true });
 });

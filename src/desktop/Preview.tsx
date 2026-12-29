@@ -7,12 +7,14 @@
 //   абзаца из отдельных строк («Сводка», строки со значком «•»; remarks.ts, linesApart);
 // - слева ручка ⋮⋮ и стрелки: блок переставляется вместе со своими замечаниями.
 // Двойной щелчок по блоку ставит курсор правки на его место.
+// На странице вычитки (authorNotes) у нового замечания — «Кому: ИИ / Автору»: замечание автору
+// пишется со словами `Автору · …` (remarks.ts, toAuthor), ИИ его не выполняет.
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdown } from '../lib/markdown';
 import type { KbIndex } from '../lib/kb/index';
 import { AR_SIGN } from '../lib/kb/livePreview';
-import { moveRemark, remarkAfter, remarkInItem, type Change, type Remark } from '../lib/kb/remarks';
+import { moveRemark, remarkAfter, remarkInItem, toAuthor, type Change, type Remark } from '../lib/kb/remarks';
 import { parseFootnotes } from '../lib/kb/footnotes';
 import { bare, blocksOf, moveUnit, unitRange, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { RemarkCard } from './RemarkCard';
@@ -76,7 +78,10 @@ export function Preview({
   onMoveEnd,
   fixes,
   onAcceptFix,
+  authorNotes,
 }: {
+  /** Вычитка в браузере: у нового замечания выбор «Кому: ИИ / Автору». */
+  authorNotes?: boolean;
   /** Правки Claude, которые ещё стоят в тексте (вычитка): подсветить, «как было», «вернуть». */
   fixes: BlocksDiff | null;
   /** «✓ Принять» одну правку: подсветка гаснет только у неё (нет — окно этого не умеет). */
@@ -129,8 +134,9 @@ export function Preview({
     return h;
   };
 
-  /** Новое замечание: к какому месту (`b`+начало блока или `i`+начало пункта списка) и к каким словам. */
-  const [draft, setDraft] = useState<{ key: string; phrase?: string; text: string } | null>(null);
+  /** Новое замечание: к какому месту (`b`+начало блока или `i`+начало пункта списка), к каким словам
+   *  и кому (author — автору, а не ИИ). */
+  const [draft, setDraft] = useState<{ key: string; phrase?: string; text: string; author?: boolean } | null>(null);
   useEffect(() => setDraft(null), [noteId]);
   const host = useRef<HTMLDivElement>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -165,7 +171,8 @@ export function Preview({
   /** Сохранить новое замечание: к блоку — абзацем за ним, к пункту списка — строкой под пунктом. */
   const save = (from: number, to: number, item = false) => {
     if (!draft) return;
-    const text = draft.text.trim();
+    const words = draft.text.trim();
+    const text = words && authorNotes && draft.author ? toAuthor(words) : words;
     if (text) onApply(item ? remarkInItem(body, from, text, draft.phrase) : remarkAfter(body, from, to, text, draft.phrase));
     setDraft(null);
   };
@@ -211,10 +218,23 @@ export function Preview({
             </button>
           </div>
         )}
+        {authorNotes && (
+          // кому замечание: ИИ (по умолчанию) или автору; щелчок не уводит курсор из поля
+          <div className="pv-to" role="group" aria-label="Кому замечание">
+            <span className="muted small">Кому:</span>
+            <button className={draft.author ? '' : 'on'} aria-pressed={!draft.author} title="ИИ выполнит замечание в следующем круге" onMouseDown={(e) => e.preventDefault()} onClick={() => setDraft({ ...draft, author: false })}>
+              ИИ
+            </button>
+            <button className={draft.author ? 'on author' : ''} aria-pressed={!!draft.author} title="Замечание автору: ИИ его не трогает, автор увидит у себя" onMouseDown={(e) => e.preventDefault()} onClick={() => setDraft({ ...draft, author: true })}>
+              Автору
+            </button>
+            {draft.author && <span className="muted small">ИИ его не выполняет — увидит автор</span>}
+          </div>
+        )}
         <textarea
           autoFocus
           dir="auto"
-          placeholder={draft.phrase ? 'Замечание к этим словам…' : line ? 'Замечание к этой строке…' : item ? 'Замечание к этому пункту…' : 'Замечание к этому месту…'}
+          placeholder={draft.author && authorNotes ? 'Замечание автору…' : draft.phrase ? 'Замечание к этим словам…' : line ? 'Замечание к этой строке…' : item ? 'Замечание к этому пункту…' : 'Замечание к этому месту…'}
           value={draft.text}
           onChange={(e) => setDraft({ ...draft, text: e.target.value })}
           onKeyDown={(e) => {
@@ -229,7 +249,7 @@ export function Preview({
         />
         <div className="pv-edit-row">
           <button className="btn-primary" onClick={() => save(from, to, item)}>
-            Сохранить
+            {draft.author && authorNotes ? 'Сохранить — автору' : 'Сохранить'}
           </button>
           <button onClick={() => setDraft(null)}>Отмена</button>
           <span className="muted small">Ctrl+Enter — сохранить · Esc — закрыть</span>

@@ -43,8 +43,14 @@
 // Claude; `↩` — приписка автора (ответ на вопрос, «не то»). Состояние — по последнему значку:
 // ✓ учтено, ❓ вопрос, ✗ не принято, иначе открыто. «Принять» — замечание убирается из файла.
 //
+// Кому замечание (29.12.2026). Обычное замечание — для ИИ (Claude автора или ИИ читательницы).
+// Замечание автору — то же `{>>…<<}`, но его слова начинаются с `Автору · ` (после `[к словам: …]`):
+// его пишет читательница на странице вычитки, ИИ его не выполняет и на него не отвечает, автор видит
+// его у себя в «Базе» (текст статьи общий через мост). «Сдать автору» — общее замечание
+// `Автору · Сдано` или `Автору · Сдано: приписка`. Пояснение правки слоя начинается с `Правка слоя ·`.
+//
 // Без React и CodeMirror: правки — изменения {from, to, insert} по тексту; тесты —
-// scripts/kbremarks.test.mjs.
+// scripts/kbremarks.test.mjs, scripts/kbauthor.test.mjs.
 
 export type RemarkStatus = 'open' | 'done' | 'ask' | 'no';
 export type Mark = '✓' | '❓' | '✗' | '↩';
@@ -776,6 +782,47 @@ export function applyAll(doc: string, changes: Change[]): string {
 }
 
 export const STATUS_LABEL: Record<RemarkStatus, string> = { open: 'открыто', done: 'учтено', ask: 'вопрос', no: 'не принято' };
+
+// --- кому замечание: ИИ или автору (см. начало файла) ---
+
+/** Начало слов замечания автору: `Автору · …` (страница вычитки, помощник `вычитка.mjs`, мост автора). */
+export const FOR_AUTHOR = 'Автору ·';
+/** Начало слов пояснения правки слоя: `Правка слоя · приём` (`вычитка причина`). */
+export const LAYER_NOTE = 'Правка слоя ·';
+/** Слово сдачи в общем замечании автору: `Автору · Сдано` или `Автору · Сдано: приписка`. */
+export const HANDED = 'Сдано';
+const AUTHOR_HEAD = /^Автору\s*·[ \t]*/;
+
+/** Замечание автору, а не ИИ (по словам, без `[к словам: …]`). */
+export function forAuthor(r: { text: string }): boolean {
+  return AUTHOR_HEAD.test(r.text);
+}
+/** Слова замечания автору без `Автору · ` (у замечания ИИ — как есть). */
+export function authorWords(text: string): string {
+  return text.replace(AUTHOR_HEAD, '');
+}
+/** Слова замечания автору: `Автору · текст`. */
+export function toAuthor(text: string): string {
+  return `${FOR_AUTHOR} ${text.trim()}`;
+}
+/** Открытое замечание, которое ждёт ИИ: открыто и не автору. */
+export function openForAi(r: Remark): boolean {
+  return r.status === 'open' && !forAuthor(r);
+}
+/** Знак «сдано автору»: общее замечание `Автору · Сдано` или `Автору · Сдано: приписка`. */
+export function handedIn(r: Remark): boolean {
+  return r.kind === 'gen' && forAuthor(r) && new RegExp(`^${HANDED}(?::|$)`).test(authorWords(r.text));
+}
+/** Приписка к сдаче (после «Сдано:»); нет — пусто. */
+export function handInNote(r: Remark): string {
+  return authorWords(r.text).replace(new RegExp(`^${HANDED}:?\\s*`), '');
+}
+/** Сдать статью автору: ещё одно общее замечание `Автору · Сдано[: приписка]` в конец общих
+ *  (повторная сдача — ещё одно такое же; время ставит мост автора). Приписка — одной строкой. */
+export function handIn(doc: string, note = ''): Change {
+  const n = note.replace(/\s+/g, ' ').trim();
+  return writeGeneral(doc, [...generalItems(doc), `${FOR_AUTHOR} ${HANDED}${n ? `: ${n}` : ''}`]);
+}
 
 /** Все замечания одним куском — отдать Claude: место, фраза, слова автора, переписка. */
 export function remarksText(list: Remark[]): string {

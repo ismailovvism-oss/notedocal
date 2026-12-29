@@ -27,12 +27,13 @@ import { checkNewTag, tagCards } from '../lib/kb/tags';
 import { OWN_KEYS, fieldsOf, schemas } from '../lib/kb/schema';
 import type { ScopeWhy } from '../lib/kb/scope';
 import { onFlush } from './flush';
-import { dropEmptyRemarks, generalItems, parseRemarks, phraseOf, remarksText, removeRemark, writeGeneral, type Change, type Remark } from '../lib/kb/remarks';
+import { dropEmptyRemarks, forAuthor, generalItems, handedIn, handIn, parseRemarks, phraseOf, remarksText, removeRemark, toAuthor, writeGeneral, type Change, type Remark } from '../lib/kb/remarks';
 import { Preview } from './Preview';
 import { RemarkCard } from './RemarkCard';
 import { acceptChange, claudeChanges, shiftUnit, type BlocksDiff, type FixPick } from '../lib/kb/blocks';
 import { splitFrontmatter } from '../lib/kb/markdownFile';
-import { fixesLeft, roundOf, roundTotal, type Totals } from '../lib/kb/reviewProgress';
+import { fixesLeft, handInLeft, roundOf, roundTotal, type Totals } from '../lib/kb/reviewProgress';
+import { HandInBox } from './HandIn';
 import { goNextFix } from './reviewNav';
 import { addFootnote, editFootnote, parseFootnotes, removeFootnote, type Footnote } from '../lib/kb/footnotes';
 
@@ -371,6 +372,20 @@ export function NotePane({
     setMoving(r);
   };
   useEffect(() => setMoving(null), [note.id]);
+  // «Сдать автору» — только на странице вычитки в браузере: общее замечание `Автору · Сдано`
+  // (remarks.ts, handIn); сдана ли — по его наличию. Не всё принято — переспрос (./HandIn.tsx)
+  const canHandIn = native.web() && native.reviewOnly() && !!filePath;
+  const handed = useMemo(() => remarks.some(handedIn), [remarks]);
+  const [handing, setHanding] = useState(false);
+  useEffect(() => setHanding(false), [note.id]);
+  const startHandIn = () => (locked ? setMsg('ИИ сейчас правит статью — сдать можно, когда он закончит') : setHanding(true));
+  const sendHandIn = (text: string) => {
+    const e = editor.current;
+    setHanding(false);
+    if (!e) return setMsg('Не сдалось: текст ещё не загрузился — попробуйте ещё раз');
+    e.apply(handIn(e.text(), text));
+    setMsg('Сдано автору: он увидит знак у себя');
+  };
   // кружок ✎ у абзаца в правке — под мышью
   // шапка заметки закреплена у верха страницы; когда текст уходит под неё — снизу черта
   const headRef = useRef<HTMLDivElement>(null);
@@ -760,6 +775,15 @@ export function NotePane({
             ✓ {fixCount} ↓
           </button>
         )}
+        {canHandIn && (
+          <button
+            className={`dk-hand-chip ${handed ? 'done' : ''}`}
+            title={handed ? 'Статья сдана автору. Щелчок — сдать ещё раз' : 'Закончили все слои и всё приняли — автор получит знак, что статья готова к его проверке'}
+            onClick={startHandIn}
+          >
+            {handed ? '✓ Сдано автору' : '📤 Сдать автору'}
+          </button>
+        )}
         <div className="dk-viewbar" role="group" aria-label="Вид заметки">
           <div className="dk-view-seg">
             <button className={view === 'edit' ? 'on' : ''} title="Только правка" onClick={() => setView('edit')}>
@@ -977,6 +1001,7 @@ export function NotePane({
       {type === 'view' && <ViewResult note={note} />}
 
       {msg && <div className="dk-msg small">{msg}</div>}
+      {handing && createPortal(<HandInBox left={handInLeft(remarks, fixCount)} again={handed} onSend={sendHandIn} onClose={() => setHanding(false)} />, document.body)}
       {picking && <div className="kb-picking">✋ Выделите слова, на которые будет ссылка, и нажмите «🎯 Сюда»</div>}
 
       {review?.lock && (
@@ -1153,6 +1178,7 @@ export function NotePane({
           remarks={remarks}
           onApply={(c: Change | Change[]) => (locked ? setMsg('Claude сейчас правит статью — подождите, пока закончит') : editor.current?.apply(c))}
           fixes={fixes}
+          authorNotes={native.reviewOnly()}
           onAcceptFix={reviewApi.canKeep() ? acceptOne : undefined}
           moving={moving}
           onMoveStart={startMove}
@@ -1402,23 +1428,37 @@ function Tools({
   };
   // комментарий правится на месте (вкладка «Комментарии»)
   const [cEdit, setCEdit] = useState<{ id: string; text: string } | null>(null);
-  // новое общее замечание пишется на месте
+  // новое общее замечание пишется на месте; на странице вычитки — ещё и кому: ИИ или автору
   const [gen, setGen] = useState<string | null>(null);
+  const [genAuthor, setGenAuthor] = useState(false);
+  const authorNotes = native.reviewOnly();
   const saveGen = () => {
     const e = h();
     const v = (gen ?? '').trim();
     if (e && v) {
       const t = e.text();
-      e.apply(writeGeneral(t, [...generalItems(t), v]));
+      e.apply(writeGeneral(t, [...generalItems(t), authorNotes && genAuthor ? toAuthor(v) : v]));
     }
     setGen(null);
+    setGenAuthor(false);
   };
   const genField = (
     <div className="dk-remark-edit">
+      {authorNotes && (
+        <div className="pv-to" role="group" aria-label="Кому замечание">
+          <span className="muted small">Кому:</span>
+          <button className={genAuthor ? '' : 'on'} aria-pressed={!genAuthor} onMouseDown={keep} onClick={() => setGenAuthor(false)}>
+            ИИ
+          </button>
+          <button className={genAuthor ? 'on author' : ''} aria-pressed={genAuthor} title="Замечание автору: ИИ его не трогает, автор увидит у себя" onMouseDown={keep} onClick={() => setGenAuthor(true)}>
+            Автору
+          </button>
+        </div>
+      )}
       <textarea
         autoFocus
         dir="auto"
-        placeholder="Замечание ко всему тексту…"
+        placeholder={authorNotes && genAuthor ? 'Замечание автору ко всему тексту…' : 'Замечание ко всему тексту…'}
         value={gen ?? ''}
         onChange={(e) => setGen(e.target.value)}
         onKeyDown={(e) => {
@@ -1430,7 +1470,7 @@ function Tools({
       />
       <div className="dk-remark-edit-row">
         <button className="btn-primary" onClick={saveGen}>
-          Сохранить
+          {authorNotes && genAuthor ? 'Сохранить — автору' : 'Сохранить'}
         </button>
         <button onClick={() => setGen(null)}>Отмена</button>
       </div>
@@ -1442,6 +1482,8 @@ function Tools({
   const shown = remarks.filter((r) => flt === 'all' || (flt === 'done' ? r.status === 'done' || r.status === 'no' : r.status === flt));
   const general = shown.filter((r) => r.kind === 'gen');
   const toPara = shown.filter((r) => r.kind === 'par');
+  /** Что снимает «Принять все учтённые»: ответ «сделано»; на странице вычитки — не у замечаний автору. */
+  const bulkDone = (r: Remark) => r.status === 'done' && !(native.web() && forAuthor(r));
   const card = (r: Remark) => (
     <div key={`${r.kind}-${r.n}`} data-rk={`${r.kind}-${r.n}`} className={cur?.key === `${r.kind}-${r.n}` ? 'rk-cur' : undefined}>
       <RemarkCard
@@ -1569,10 +1611,10 @@ function Tools({
             {toPara.map(card)}
           </>
         )}
-        {remarks.some((r) => r.status === 'done') && (flt === 'done' || flt === 'all') && (
+        {remarks.some(bulkDone) && (flt === 'done' || flt === 'all') && (
           <B
             wide
-            t={`✓ Принять все учтённые (${remarks.filter((r) => r.status === 'done').length})`}
+            t={`✓ Принять все учтённые (${remarks.filter(bulkDone).length})`}
             title="Убрать из файла все замечания, на которые Claude ответил «сделано». Вопросы и «не принято» останутся"
             on={() => {
               const e = h();
@@ -1581,7 +1623,7 @@ function Tools({
               let t = e.text();
               const before = t;
               for (;;) {
-                const x = parseRemarks(t).reverse().find((r) => r.status === 'done');
+                const x = parseRemarks(t).reverse().find(bulkDone);
                 if (!x) break;
                 const c = removeRemark(t, x);
                 t = t.slice(0, c.from) + c.insert + t.slice(c.to);

@@ -7,10 +7,25 @@
 // Тесты — scripts/kbreviewleft.test.mjs.
 
 import type { BlocksDiff } from './blocks.ts';
+import { forAuthor, type Remark } from './remarks.ts';
 
 /** Подсвеченных правок: переписанные и добавленные абзацы и строки «Claude убрал абзац». */
 export function fixesLeft(d: BlocksDiff | null): number {
   return d ? d.now.filter((b) => b.kind !== 'same').length + d.removed.length : 0;
+}
+
+/** «Сдать автору» (вычитка в браузере, 29.12.2026): что ещё не принято — строки для переспроса
+ *  «Ещё не всё принято: …»; пусто — всё принято. `fixes` — непринятые зелёные правки (fixesLeft).
+ *  Замечания автору (remarks.ts, forAuthor) сдаче не мешают: их и решает автор. */
+export function handInLeft(remarks: Remark[], fixes: number): string[] {
+  const ai = remarks.filter((r) => !forAuthor(r));
+  const n = (...st: Remark['status'][]) => ai.filter((r) => st.includes(r.status)).length;
+  return [
+    fixes ? `правок ИИ не принято: ${fixes}` : '',
+    n('open') ? `открытых замечаний для ИИ: ${n('open')}` : '',
+    n('ask') ? `вопросов ИИ без ответа: ${n('ask')}` : '',
+    n('done', 'no') ? `ответов ИИ не принято: ${n('done', 'no')}` : '',
+  ].filter(Boolean);
 }
 
 /** Метка круга вычитки — по тексту снимка «после» (FNV-1a): новый круг — новая метка. */

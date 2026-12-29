@@ -12,8 +12,15 @@
 //                                             пояснение к правке слоя, сделанной без замечания автора:
 //                                             у абзаца встаёт карточка «учтено» (место — номер строки или
 //                                             первые слова абзаца)
+//   zametki вычитка автору <файл.md> <место> "текст"
+//                                             замечание автору к абзацу (`Автору · текст`): ИИ его не
+//                                             выполняет, автор видит у себя (место — как у «причина»)
 //   zametki вычитка готово <файл.md>          закончить круг: снимок «после», полоску убрать
 //   zametki вычитка бросить <файл.md>         снять полоску без снимка (передумал править)
+//
+// Замечание автору (`Автору · …`, src/lib/kb/remarks.ts, forAuthor) пишет читательница: в общей папке и
+// папке вычитки (у её ИИ) его нет в списке «ждут», ответить на него нельзя; в обычном файле (у автора)
+// оно в списке, как любое, с пометкой «(читательница — автору)».
 //
 // Ключ замечания — как в списке (например k3f2a) или его номер. Снимки и замок —
 // ~/.local/share/zametki/вычитка/<хеш пути>/ (до.md, после.md, lock, путь.txt): по ним окно красит
@@ -41,7 +48,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { apply, buildInner, generalRange, parseRemarks, remarkWith, replyRemark, STATUS_LABEL } from '../src/lib/kb/remarks.ts';
+import { apply, authorWords, buildInner, forAuthor, generalRange, LAYER_NOTE, parseRemarks, remarkWith, replyRemark, STATUS_LABEL, toAuthor } from '../src/lib/kb/remarks.ts';
 import { diffBlocks } from '../src/lib/kb/blocks.ts';
 import { FIRESTORE_API, SECURETOKEN_API, FirestoreRest, readCode, refreshIdToken } from '../src/vychitka/firestoreRest.ts';
 import { StoreConflict, cleanPath } from '../src/vychitka/store.ts';
@@ -52,7 +59,7 @@ const HOME = process.env.ZAMETKI_REVIEW || join(homedir(), '.local/share/zametki
 const PROG = typeof __VYCHITKA_PROG__ === 'undefined' ? 'zametki вычитка' : __VYCHITKA_PROG__;
 const LOCK_TTL = 30 * 60 * 1000; // замок старше получаса не считается
 /** Начало слов замечания-пояснения правки слоя: «Правка слоя · приём» (docs/ВЫЧИТКА-ВЕБ.md). */
-const LAYER = 'Правка слоя ·';
+const LAYER = LAYER_NOTE;
 
 const fail = (msg) => {
   console.error(msg);
@@ -499,11 +506,15 @@ const short = (s, n = 160) => {
   return t.length > n ? t.slice(0, n) + '…' : t;
 };
 
+/** Замечание не для этого ИИ: у читательницы (общая папка, папка вычитки) — замечание автору. */
+const notMine = (r, ctx) => !!ctx.shared && forAuthor(r);
+
 function show(file, onlyOpen, ctx = { shared: false }) {
   const [front, body] = split(load(file, ctx).text);
   const off = front.split('\n').length - 1;
   const all = parseRemarks(body);
-  const list = onlyOpen ? all.filter((r) => r.status === 'open') : all;
+  const ours = all.filter((r) => !notMine(r, ctx));
+  const list = onlyOpen ? ours.filter((r) => r.status === 'open') : all;
   if (!list.length) {
     console.log(onlyOpen ? 'Открытых замечаний нет.' : 'Замечаний нет.');
   }
@@ -514,15 +525,18 @@ function show(file, onlyOpen, ctx = { shared: false }) {
           ? `к удалённому абзацу «${r.gone}»`
           : 'общее, ко всему тексту'
         : `строка ${lineOf(body, r.anchorAt ?? r.from) + off}: «${short(r.anchor ?? '', 120)}»`;
-    console.log(`── ${keyOf(r)} · №${r.n} · ${STATUS_LABEL[r.status]} · ${where}`);
+    const to = forAuthor(r) ? (ctx.shared ? ' · автору — ИИ не выполняет' : ' · (читательница — автору)') : '';
+    console.log(`── ${keyOf(r)} · №${r.n} · ${STATUS_LABEL[r.status]}${to} · ${where}`);
     if (r.phrase) console.log(`К словам: «${r.phrase}»`);
     console.log(`Замечание: ${r.text}`);
     for (const m of r.thread) console.log(`  ${m.mark} ${m.by === 'claude' ? 'Claude' : 'автор'}: ${m.text}`);
   }
   if (onlyOpen) {
-    const ask = all.filter((r) => r.status === 'ask').length;
-    const done = all.filter((r) => r.status === 'done' || r.status === 'no').length;
+    const ask = ours.filter((r) => r.status === 'ask').length;
+    const done = ours.filter((r) => r.status === 'done' || r.status === 'no').length;
     if (ask || done) console.log(`\nЖдут автора: вопросов — ${ask}, учтённых и «не принято» (ещё не приняты) — ${done}.`);
+    const toAu = all.length - ours.length;
+    if (toAu) console.log(`Замечаний автору — ${toAu}: их решает автор, ИИ их не выполняет и не отвечает на них (видны в «${PROG} все …»).`);
   }
   return list.length;
 }
@@ -595,7 +609,7 @@ const over = argv.includes('--поверх');
 const ALIAS = { login: 'войти', pull: 'обновить', push: 'отправить' };
 const [cmd0, ...rest] = argv.filter((a) => a !== '--без-git' && a !== '--поверх');
 const cmd = ALIAS[cmd0] ?? cmd0;
-if (!cmd) fail(`так: ${PROG} [все|начать|ответ|причина|готово|бросить] <файл.md> …\nпапка вычитки под учётной записью: ${PROG} войти <код> | обновить | отправить <файл>`);
+if (!cmd) fail(`так: ${PROG} [все|начать|ответ|причина|автору|готово|бросить] <файл.md> …\nпапка вычитки под учётной записью: ${PROG} войти <код> | обновить | отправить <файл>`);
 
 if (cmd === 'войти') {
   const code = guard(null, () => {
@@ -761,8 +775,10 @@ if (cmd === 'войти') {
   }
   if (cmd === 'готово') {
     const all = parseRemarks(split(load(file, ctx).text)[1]);
-    const n = (st) => all.filter((r) => r.status === st).length;
-    console.log(`Круг закончен. Замечаний: учтено ${n('done')}, вопросов ${n('ask')}, не принято ${n('no')}, осталось открытых ${n('open')}.`);
+    const ours = all.filter((r) => !notMine(r, ctx));
+    const n = (st) => ours.filter((r) => r.status === st).length;
+    const toAu = all.length - ours.length;
+    console.log(`Круг закончен. Замечаний: учтено ${n('done')}, вопросов ${n('ask')}, не принято ${n('no')}, осталось открытых ${n('open')}${toAu ? `; автору (их решает автор) — ${toAu}` : ''}.`);
     const sent = ctx.fb ? ' (всё отправлено)' : noGit ? '' : ' (всё отправлено в git)';
     console.log(ctx.shared ? `Исправленные абзацы на странице вычитки подсвечены${sent}; автор принимает или возвращает.` : 'Исправленные абзацы в окне подсвечены; автор принимает или возвращает.');
   } else console.log(ctx.shared ? `Замок снят, снимок «до» убран${ctx.fb ? ' (отправлено)' : noGit ? '' : ' (отправлено в git)'}.` : 'Полоска снята, снимок «до» убран.');
@@ -778,6 +794,7 @@ if (cmd === 'войти') {
   const all = parseRemarks(body);
   const hit = all.filter((r) => keyOf(r) === key || String(r.n) === key.replace(/^[№#]/, ''));
   if (hit.length !== 1) fail(hit.length ? `ключ ${key} подходит к нескольким замечаниям — возьми ключ вида kxxxx из списка` : `замечания ${key} нет (список: ${PROG} ${p})`);
+  if (notMine(hit[0], ctx)) fail(`Замечание ${key} — читательницы автору («${short(authorWords(hit[0].text), 80)}»): ИИ его не выполняет и не отвечает на него, его решает автор. Отвечайте только на замечания из списка «${PROG} ${p}».`);
   const out = dump(front + apply(body, replyRemark(body, hit[0], mark, text)), enc);
   // файл мог поменяться, пока считали (автор сохранил правку) — не затирать
   if (read(file) !== raw) fail('файл изменился, пока готовился ответ, — повтори команду');
@@ -811,6 +828,35 @@ if (cmd === 'войти') {
   writeFileSync(file, dump(front + next, enc));
   const line = body.slice(0, pos).split('\n').length + off;
   console.log(`${keyOf(mine)}: пояснение правки слоя (учтено) — к строке ${line}: «${short(body.slice(pos).split('\n')[0], 80)}»`);
+} else if (cmd === 'автору') {
+  const [p, where, ...words] = rest;
+  const file = fileOf(p);
+  const ctx = contextOf(file);
+  const say = authorWords(words.join(' ').replace(/\s+/g, ' ').trim());
+  if (!where || !say) fail(`так: ${PROG} автору <файл.md> <место> "текст замечания автору"\nместо — номер строки или первые слова абзаца. ИИ такие замечания не выполняет — их видит и решает автор.`);
+  const { raw, text: doc, enc } = load(file, ctx);
+  const [front, body] = split(doc);
+  const off = front.split('\n').length - 1;
+  const pos = guard(null, () => placeOf(body, off, where.trim()));
+  const inner = buildInner({ text: toAuthor(say) });
+  let next;
+  try {
+    next = apply(body, remarkWith(body, pos, inner));
+  } catch (e) {
+    fail(`Не вышло поставить замечание: ${e.message}`);
+  }
+  // проверка: появилось ровно одно новое замечание — наше, открытое, автору
+  const before = parseRemarks(body);
+  const now = parseRemarks(next);
+  const same = (list) => list.filter((r) => r.raw === inner);
+  const mine = same(now).find((r) => r.kind === 'par' && r.anchorAt !== undefined && pos >= r.anchorAt && pos <= r.anchorTo) ?? null;
+  if (now.length !== before.length + 1 || same(now).length !== same(before).length + 1 || !mine || mine.status !== 'open' || !forAuthor(mine)) fail('Замечание встало не так, как задумано, — файл не тронут. Скажите об этом хозяину программы.');
+  if (read(file) !== raw) fail('файл изменился, пока готовилось замечание, — повтори команду');
+  writeFileSync(file, dump(front + next, enc));
+  const line = body.slice(0, pos).split('\n').length + off;
+  console.log(`${keyOf(mine)}: замечание автору — к строке ${line}: «${short(body.slice(pos).split('\n')[0], 80)}»`);
+  if (ctx.fb) console.log(`Автор увидит его, когда статья уйдёт на сервер: с «готово» круга, а вне круга — ${PROG} отправить "${p}".`);
+  else if (ctx.shared) console.log('Автор увидит его, когда статья уйдёт в общую папку (с «готово» круга).');
 } else {
   const file = fileOf(cmd);
   show(file, true, contextOf(file));

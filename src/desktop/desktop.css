@@ -952,6 +952,11 @@ body.dk-dragging { cursor: col-resize; user-select: none; }
 }
 .pv-edit textarea:focus, .dk-remark-edit textarea:focus { border-color: var(--accent); }
 .pv-edit-row, .dk-remark-edit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+/* «Кому: ИИ / Автору» у нового замечания (вычитка в браузере) */
+.pv-to { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; }
+.pv-to button { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; font: inherit; font-size: 12px; padding: 2px 10px; cursor: pointer; }
+.pv-to button.on { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+.pv-to button.on.author { background: color-mix(in srgb, #7b5cc4 18%, var(--surface)); border-color: #7b5cc4; }
 .pv-edit-row button, .dk-remark-edit-row button {
   border: 1px solid var(--border);
   background: var(--surface);
@@ -1121,6 +1126,9 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
 .rk-card.st-ask { border-inline-start-color: #d9a400; background: color-mix(in srgb, #f2c200 10%, var(--surface)); }
 .rk-card.st-no { border-inline-start-color: var(--muted); background: var(--surface-2); }
 .rk-card.gen { border-style: dashed; border-inline-start-style: solid; }
+/* замечание автору (`Автору · …`, remarks.ts): своя черта и метка «автору» */
+.rk-card.to-author { border-inline-start-color: #7b5cc4; }
+.rk-to { font-size: 10.5px; padding: 0 6px; border-radius: 999px; line-height: 16px; white-space: nowrap; background: color-mix(in srgb, #7b5cc4 24%, transparent); font-weight: 600; }
 .rk-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; min-height: 18px; }
 .rk-n { font-weight: 650; color: var(--muted); font-size: 11px; }
 .rk-st { font-size: 10.5px; padding: 0 6px; border-radius: 999px; line-height: 16px; white-space: nowrap; background: color-mix(in srgb, #e8a33d 26%, transparent); }
@@ -1270,6 +1278,22 @@ body.bugpick, body.bugpick * { cursor: crosshair !important; }
   white-space: nowrap;
 }
 .dk-review-chip:hover { background: color-mix(in srgb, #2e8b57 22%, transparent); }
+/* вычитка в браузере: «Сдать автору» (./HandIn.tsx); сдано — спокойнее, но видно */
+.dk-hand-chip {
+  border: 1px solid color-mix(in srgb, #7b5cc4 55%, var(--border));
+  background: color-mix(in srgb, #7b5cc4 12%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 10px;
+  margin-inline-end: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dk-hand-chip:hover { background: color-mix(in srgb, #7b5cc4 22%, transparent); }
+.dk-hand-chip.done { border-color: color-mix(in srgb, #2e8b57 50%, var(--border)); background: color-mix(in srgb, #2e8b57 12%, transparent); color: #2e8b57; }
 /* ушли со статьи, не решив все правки: внизу окна, само уходит через 20 с */
 .dk-remind {
   position: fixed;

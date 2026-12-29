@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FirestoreRest, makeCode, tokenSource } from '../src/vychitka/firestoreRest.ts';
 import { FirestoreStore } from '../src/vychitka/firestoreStore.ts';
-import { parseRemarks } from '../src/lib/kb/remarks.ts';
+import { apply, forAuthor, handedIn, handIn, parseRemarks, remarkAfter, toAuthor } from '../src/lib/kb/remarks.ts';
 import { STAND_USERS, seed, startStand } from './vychitka-stand.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -120,6 +120,35 @@ test('начать: подтягивает свежую статью со стр
   assert.equal(server(fs, `${SNAP}/замок`), null);
   assert.equal(server(fs, `${SNAP}/до.md`), null);
   assert.ok(!existsSync(join(dir, ...SNAP.split('/'))), 'пустая папка снимков убрана');
+});
+
+test('замечание автору и «Сдано» со страницы: ИИ их не ждёт и не отвечает; «автору» от ИИ уходит с «готово»', async (t) => {
+  const { run, code, dir, file, fs, page } = await env(t);
+  ok(await run('войти', code, dir));
+  // страница читательницы: замечание автору к абзацу и «Сдать автору» — тем же путём, что правка текста
+  const st = await page();
+  const cur = (await st.read([ART]))[ART];
+  const withRemark = apply(cur.text, remarkAfter(cur.text, 0, cur.text.indexOf('\n\n'), toAuthor('довод непонятен, переделайте')));
+  await st.write(ART, apply(withRemark, handIn(withRemark, 'всё приняла')), cur.version);
+  ok(await run('начать', file));
+  assert.match(body(file), /Автору · довод непонятен/);
+  const waits = await run(file);
+  ok(waits);
+  assert.ok(!waits.out.includes('довод непонятен') && !waits.out.includes('Сдано'), waits.out);
+  assert.match(waits.out, /Замечаний автору — 2/);
+  const n = parseRemarks(body(file)).find((x) => x.text.startsWith('Автору · довод')).n;
+  const no = await run('ответ', file, String(n), 'сделано', 'переделал');
+  assert.notEqual(no.code, 0);
+  assert.match(no.err, /читательницы автору/);
+  ok(await run('автору', file, 'Тот факт', 'здесь нужен ваш довод'));
+  ok(await run('готово', file));
+  const list = parseRemarks(server(fs, REL).text);
+  assert.deepEqual(list.filter(forAuthor).map((x) => [x.kind, x.text, x.status]), [
+    ['gen', 'Автору · Сдано: всё приняла', 'open'],
+    ['par', 'Автору · довод непонятен, переделайте', 'open'],
+    ['par', 'Автору · здесь нужен ваш довод', 'open'],
+  ]);
+  assert.equal(list.filter(handedIn).length, 1);
 });
 
 test('встречная правка при «готово»: остановка (код 3), чужое цело, их вариант рядом; --поверх отправляет', async (t) => {

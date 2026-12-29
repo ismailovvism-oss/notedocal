@@ -32,3 +32,12 @@
 .vy-box .vy-warn { padding: 8px 10px; border-radius: 8px; border: 1px solid #c98a00; color: inherit; font-size: 13px; }
 .vy-box textarea { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); resize: vertical; white-space: pre-wrap; word-break: break-all; }
 .vy-box button { align-self: flex-end; font: inherit; font-size: 15px; padding: 8px 16px; border-radius: 8px; border: 1px solid transparent; background: var(--accent, #2f6fed); color: #fff; cursor: pointer; }
+
+/* «Сдать автору» (src/desktop/HandIn.tsx): переспрос и приписка — в том же окне поверх страницы */
+.vy-hand .vy-warn ul { margin: 4px 0; padding-inline-start: 20px; font-size: 14px; }
+.vy-hand .vy-warn p { font-size: 14px; }
+.vy-hand label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.vy-hand input { font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+.vy-hand .vy-row { display: flex; justify-content: flex-end; gap: 8px; }
+.vy-hand .vy-row button { align-self: auto; }
+.vy-hand .vy-row .vy-plain { background: transparent; color: var(--text); border-color: var(--border); }
