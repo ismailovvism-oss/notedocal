@@ -41,3 +41,17 @@
 .vy-hand .vy-row { display: flex; justify-content: flex-end; gap: 8px; }
 .vy-hand .vy-row button { align-self: auto; }
 .vy-hand .vy-row .vy-plain { background: transparent; color: var(--text); border-color: var(--border); }
+
+/* «Телефон» (Login.tsx, PhoneCard): код для приложения вместо настольного вида; «Подключить телефон» (PhoneBox) */
+.vy-phone { margin-top: 5vh; padding-bottom: 32px; }
+.vy-phone p { margin: 0; font-size: 15px; }
+.vy-steps { margin: 0; padding-inline-start: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 1.4; }
+.vy-warn { padding: 8px 10px; border-radius: 8px; border: 1px solid #c98a00; font-size: 13px; }
+.vy-phone .vy-warn { font-size: 13px; }
+.vy-done { color: #2e8b57; font-weight: 600; }
+.vy-code { font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); word-break: break-all; }
+.vy-phone-box .vy-steps { font-size: 14px; }
+.vy-url { word-break: break-all; }
+.vy-phone-box .vy-row { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.vy-phone-box .vy-row button { align-self: auto; }
+.vy-phone-box .vy-row .vy-plain { background: transparent; color: var(--text); border-color: var(--border); }

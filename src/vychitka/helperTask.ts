@@ -1,8 +1,17 @@
 // Поручение для ИИ в терминале на ноутбуке читателя: скачать помощник `вычитка.mjs` и войти кодом.
-// Страница копирует его в буфер кнопкой «Подключить помощника» (docs/ВЫЧИТКА-FIREBASE.md).
+// Страница копирует его в буфер кнопкой «Подключить помощника» (docs/ВЫЧИТКА-FIREBASE.md). Тот же код
+// (loginCode) берёт с карточки «Телефон» приложение «Вычитка» (./phone.ts).
 // Работает и на Linux, и на Windows: ИИ сам выбирает, чем скачать; запасной путь — `node -e` с fetch
 // (Node 18+). В строке `node -e` нет «!» (в bash это подстановка из истории) и нет кириллицы (cmd на
 // Windows может её исказить): имя файла записано \u-кодами, их раскрывает сам JavaScript.
+
+import { makeCode } from './firestoreRest.ts';
+
+/** Код входа вошедшего через Google: один и для помощника на ноутбуке, и для приложения на телефоне
+ *  (./phone.ts) — `base64url(JSON {v:1, project, apiKey, uid, rt})`, docs/ВЫЧИТКА-FIREBASE.md. */
+export function loginCode(acc: { project: string; apiKey: string; uid: string; refreshToken(): string }): string {
+  return makeCode({ project: acc.project, apiKey: acc.apiKey, uid: acc.uid, rt: acc.refreshToken() });
+}
 
 /** Откуда скачать помощник: собранный файл выкладывается вместе с notedocal (npm run build). */
 export const HELPER_URL = 'https://ismailovvism-oss.github.io/notedocal/vychitka-cli.mjs';

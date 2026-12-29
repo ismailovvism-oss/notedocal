@@ -4,9 +4,13 @@
 //     «Посмотреть пример» — демо вычитки в памяти. На стенде (localhost) — ещё «Тестовый вход».
 //   • NotConnected — вошли через Google, а вычитку для этой почты автор ещё не подключил.
 //   • HelperBox — поручение для ИИ («Подключить помощника»): скопировано в буфер и видно целиком.
+//   • PhoneCard — вход через Google на телефоне (./phone.ts): вместо настольного вида — код для
+//     приложения «Вычитка», три шага и «Открыть полную страницу».
+//   • PhoneBox — «Подключить телефон» на компьютере: как взять код на самом телефоне (кода в нём нет).
 import { useState } from 'react';
 import type { GithubSettings } from './githubStore.ts';
 import { HELPER_WARNING } from './helperTask.ts';
+import { PHONE_STEPS, PHONE_WARNING } from './phone.ts';
 import { labelOf, type SavedLogin } from './session.ts';
 
 export function Login({ initial, error, busy, saved, githubOpen, onGoogle, onStand, onEnter, onPick, onDemo }: {
@@ -126,6 +130,114 @@ export function HelperBox({ text, copied, onClose }: { text: string; copied: boo
         <button type="button" className="vy-go" onClick={onClose}>
           Закрыть
         </button>
+      </div>
+    </div>
+  );
+}
+
+/** Скопировать текст в буфер: true — вышло (буферу браузера нужен https или localhost и нажатие). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Телефон после входа через Google: код для приложения вместо настольного вида. */
+export function PhoneCard({ email, name, connected, busy, error, code, onFull, onRetry, onSignOut }: {
+  email: string;
+  /** Имя из `.вычитка/читатель.json`; пусто — не подключена. */
+  name: string;
+  connected: boolean;
+  busy: boolean;
+  error: string;
+  /** Код входа (helperTask.ts, loginCode) — берётся в момент нажатия. */
+  code: () => string;
+  onFull: () => void;
+  onRetry: () => void;
+  onSignOut: () => void;
+}) {
+  // null — ещё не копировали; текст — скопировать само не вышло, показать для ручного копирования
+  const [copied, setCopied] = useState<true | string | null>(null);
+  const copy = async () => {
+    const c = code();
+    setCopied((await copyText(c)) ? true : c);
+  };
+  return (
+    <div className="vy-login vy-phone">
+      <h1>Телефон</h1>
+      <p className="vy-hint">
+        Вы вошли как <b>{email || 'почта не видна'}</b>
+        {name ? ` · ${name}` : ''}
+      </p>
+      {!connected && <p>Вычитка для вашей почты ещё не подключена — попросите автора. Код можно скопировать и сейчас, но статей в приложении не будет, пока автор не подключит.</p>}
+      <button type="button" className="vy-go" onClick={() => void copy()}>
+        Скопировать код для приложения
+      </button>
+      {copied === true && (
+        <p className="vy-done" role="status">
+          Код скопирован — вставьте его в приложении.
+        </p>
+      )}
+      {typeof copied === 'string' && (
+        <>
+          <p className="vy-hint">Скопировать само не вышло — выделите код ниже и скопируйте его.</p>
+          <textarea className="vy-code" readOnly value={copied} rows={4} onFocus={(e) => e.currentTarget.select()} spellCheck={false} />
+        </>
+      )}
+      <ol className="vy-steps">
+        {PHONE_STEPS.map((x) => (
+          <li key={x}>{x}</li>
+        ))}
+      </ol>
+      <p className="vy-warn">{PHONE_WARNING}</p>
+      {error && <div className="vy-error" role="alert">{error}</div>}
+      {!connected && (
+        <button type="button" disabled={busy} onClick={onRetry}>
+          {busy ? 'Проверяем…' : 'Проверить ещё раз'}
+        </button>
+      )}
+      <button type="button" className="vy-link" disabled={busy} onClick={onFull}>
+        Открыть полную страницу
+      </button>
+      <button type="button" className="vy-link" disabled={busy} onClick={onSignOut}>
+        Выйти
+      </button>
+    </div>
+  );
+}
+
+/** «Подключить телефон» на компьютере: код берут на самом телефоне, здесь его нет. */
+export function PhoneBox({ url, onClose }: { url: string; onClose: () => void }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  return (
+    <div className="vy-overlay" role="dialog" aria-label="Подключить телефон" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="vy-box vy-phone-box">
+        <h2>Подключить телефон</h2>
+        <p>Приложение «Вычитка» на телефоне входит кодом. Код длинный, поэтому его берут на самом телефоне:</p>
+        <ol className="vy-steps">
+          <li>
+            Откройте эту страницу на телефоне: <b className="vy-url">{url}</b>
+          </li>
+          <li>Войдите той же почтой Google.</li>
+          <li>Нажмите «Скопировать код для приложения» и вставьте его в приложении.</li>
+        </ol>
+        <p className="vy-hint">Пересылать код себе через мессенджер не нужно: он — ключ к вашей вычитке.</p>
+        {copied !== null && (
+          <p className={copied ? 'vy-done' : 'vy-hint'} role="status">
+            {copied ? 'Адрес скопирован.' : 'Скопировать само не вышло — выделите адрес выше.'}
+          </p>
+        )}
+        <div className="vy-row">
+          <button type="button" className="vy-plain" onClick={() => void copyText(url).then(setCopied)}>
+            Скопировать адрес страницы
+          </button>
+          <button type="button" onClick={onClose}>
+            Закрыть
+          </button>
+        </div>
       </div>
     </div>
   );

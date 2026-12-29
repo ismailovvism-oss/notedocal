@@ -3,7 +3,9 @@
 //   • вход через Google (docs/ВЫЧИТКА-FIREBASE.md): после входа — проверка `.вычитка/читатель.json`;
 //     нет — экран «ещё не подключена» (с почтой и «Проверить ещё раз»), есть — два места читателя,
 //     «Вычитка» и «Мои заметки» (Firestore), в том же переключателе слева вверху, плюс «Подключить
-//     помощника» и «Выйти»;
+//     помощника», «Подключить телефон» и «Выйти». На телефоне (./phone.ts) вместо всего этого — карточка
+//     «Телефон» с кодом для приложения (и подключённой, и ещё не подключённой); место не открывается,
+//     пока не выбрали «Открыть полную страницу» — лишних чтений Firestore нет;
 //   • прежний вход по ключу GitHub (свёрнут на экране входа), хранилища, где уже входили;
 //   • пример в памяти.
 // Режим страницы (вычитка или личная база) решает хранилище при входе; мост к окну подключается ДО
@@ -20,11 +22,12 @@ import type { WebStores } from '../desktop/native.ts'
 import { attachWeb } from './webLink.ts'
 import { demoStore } from './demo.ts'
 import { GithubStore, type LinkStatus } from './githubStore.ts'
-import { FirestoreRest, makeCode } from './firestoreRest.ts'
+import { FirestoreRest } from './firestoreRest.ts'
 import { FirestoreStore, placeTitle, readerOf, type Place } from './firestoreStore.ts'
 import { standAccount, type Account } from './account.ts'
-import { helperTask } from './helperTask.ts'
-import { HelperBox, Login, NotConnected } from './Login.tsx'
+import { helperTask, loginCode } from './helperTask.ts'
+import { HelperBox, Login, NotConnected, PhoneBox, PhoneCard } from './Login.tsx'
+import { isPhoneSize, phoneCard, screenNow, setFullOnPhone } from './phone.ts'
 import {
   apiFromUrl,
   clearGoogle,
@@ -94,9 +97,11 @@ function storesFor(store: Store, cur: SavedLogin | null): WebStores {
 const googleSession = (acc: Account, place: Place): GoogleSession => ({ place, ...(acc.api ? { api: acc.api, rt: acc.refreshToken() } : {}) })
 
 /** Кнопка места слева вверху (вход через Google): «Вычитка» / «Мои заметки», прежние хранилища GitHub,
- *  «Подключить помощника», «Выйти». */
-function googleStores(store: Store, acc: Account, place: Place, onHelper: () => void): WebStores {
+ *  «Подключить помощника», «Подключить телефон» (на самом телефоне — «Код для приложения»: обратно к
+ *  карточке), «Выйти». */
+function googleStores(store: Store, acc: Account, place: Place, onHelper: () => void, onPhone: () => void): WebStores {
   const other: Place = place === 'vychitka' ? 'zametki' : 'vychitka'
+  const phone = isPhoneSize(screenNow())
   return {
     current: placeTitle(place),
     others: [
@@ -113,6 +118,9 @@ function googleStores(store: Store, acc: Account, place: Place, onHelper: () => 
     login: () => void leave(store, clearGoogle),
     extra: [
       { label: 'Подключить помощника', icon: '🤖', run: onHelper },
+      phone
+        ? { label: 'Код для приложения', icon: '📱', run: () => void leave(store, () => setFullOnPhone(false)) }
+        : { label: 'Подключить телефон', icon: '📱', run: onPhone },
       {
         label: `Выйти${acc.email ? ` (${acc.email})` : ''}`,
         icon: '⎋',
@@ -132,7 +140,7 @@ function Root() {
   const saved = useRef(google0 ? null : loadSession()).current
   const [sessions, setSessions] = useState(loadSessions)
   const [store, setStore] = useState<Store | null>(null)
-  const [mode, setMode] = useState<'start' | 'login' | 'page' | 'nobody'>(google0 || saved ? 'start' : 'login')
+  const [mode, setMode] = useState<'start' | 'login' | 'page' | 'nobody' | 'phone'>(google0 || saved ? 'start' : 'login')
   const [kind, setKind] = useState<'github' | 'google' | 'demo'>('github')
   const [error, setError] = useState('')
   const [ghError, setGhError] = useState(false)
@@ -140,6 +148,9 @@ function Root() {
   const [link, setLink] = useState<LinkStatus>('ok')
   const [account, setAccount] = useState<Account | null>(null)
   const [helper, setHelper] = useState<{ text: string; copied: boolean } | null>(null)
+  const [phoneHelp, setPhoneHelp] = useState(false)
+  // карточка «Телефон»: имя читателя (пусто — не подключена)
+  const [reader, setReader] = useState<{ имя: string } | null>(null)
   const api = apiFromUrl()
   // тестовый вход — только на этом компьютере и только на стенде (?api=…); ?rt=… — другая учётная запись стенда
   const standRt = isLocalPage() && api ? new URLSearchParams(location.search).get('rt') || 'test-rt' : null
@@ -172,7 +183,7 @@ function Root() {
 
   /** Поручение для ИИ с кодом входа — в буфер и на экран. */
   const showHelper = useCallback((acc: Account) => {
-    const text = helperTask(makeCode({ project: acc.project, apiKey: acc.apiKey, uid: acc.uid, rt: acc.refreshToken() }))
+    const text = helperTask(loginCode(acc))
     const done = (copied: boolean) => setHelper({ text, copied })
     try {
       navigator.clipboard.writeText(text).then(() => done(true), () => done(false))
@@ -190,6 +201,12 @@ function Root() {
     try {
       const rest = new FirestoreRest({ api: acc.api, project: acc.project, token: (f) => acc.token(f) })
       const reader = await readerOf(rest, acc.uid)
+      // телефон: карточка с кодом для приложения, место не открываем (./phone.ts)
+      if (phoneCard()) {
+        setReader(reader)
+        setMode('phone')
+        return
+      }
       if (!reader) {
         setMode('nobody')
         return
@@ -199,14 +216,14 @@ function Root() {
       st.onStatus(setLink)
       scopeTo(`google|${acc.api ?? ''}|${acc.uid}|${place}`)
       document.title = place === 'zametki' ? 'База' : 'Вычитка статьи'
-      attachWeb(st, googleStores(st, acc, place, () => showHelper(acc)))
+      attachWeb(st, googleStores(st, acc, place, () => showHelper(acc), () => setPhoneHelp(true)))
       setKind('google')
       setStore(st)
       setMode('page')
     } catch (e) {
       setError((e as Error).message)
       setGhError(false)
-      setMode((m) => (m === 'nobody' ? 'nobody' : 'login'))
+      setMode((m) => (m === 'nobody' || m === 'phone' ? m : 'login'))
     } finally {
       setBusy(false)
     }
@@ -286,29 +303,44 @@ function Root() {
         )}
         <DesktopApp />
         {helper && <HelperBox text={helper.text} copied={helper.copied} onClose={() => setHelper(null)} />}
+        {phoneHelp && <PhoneBox url={location.origin + location.pathname} onClose={() => setPhoneHelp(false)} />}
       </Guard>
     )
   }
   if (mode === 'start') return <div className="vy-wait">Входим…</div>
   document.title = 'Вычитка и заметки'
-  if (mode === 'nobody' && account) {
+  const signOut = async (acc: Account) => {
+    setBusy(true)
+    clearGoogle()
+    await acc.signOut().catch(() => {})
+    setAccount(null)
+    setReader(null)
+    setError('')
+    setBusy(false)
+    setMode('login')
+  }
+  const again = (acc: Account) => void enterGoogle(acc, loadGoogle()?.place ?? 'vychitka')
+  if (mode === 'phone' && account) {
+    document.title = 'Вычитка — телефон'
     return (
-      <NotConnected
+      <PhoneCard
         email={account.email}
+        name={reader?.имя ?? ''}
+        connected={!!reader}
         busy={busy}
         error={error}
-        onRetry={() => void enterGoogle(account, loadGoogle()?.place ?? 'vychitka')}
-        onSignOut={async () => {
-          setBusy(true)
-          clearGoogle()
-          await account.signOut().catch(() => {})
-          setAccount(null)
-          setError('')
-          setBusy(false)
-          setMode('login')
+        code={() => loginCode(account)}
+        onFull={() => {
+          setFullOnPhone(true)
+          again(account)
         }}
+        onRetry={() => again(account)}
+        onSignOut={() => void signOut(account)}
       />
     )
+  }
+  if (mode === 'nobody' && account) {
+    return <NotConnected email={account.email} busy={busy} error={error} onRetry={() => again(account)} onSignOut={() => void signOut(account)} />
   }
   return (
     <Login
