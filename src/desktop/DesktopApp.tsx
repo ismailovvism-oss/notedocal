@@ -23,6 +23,7 @@ import { FolderTree, topPicked, type Picked } from './Tree';
 import { CommentComposer, LinkPicker, SetPicker } from '../components/KbDialogs';
 import { PropsView } from '../components/Props';
 import { NotePane, type PaneFocus, type Variants } from './NotePane';
+import { ReadNote } from './ReadNote';
 import { arabicChanged, asMain, plainForClaude } from '../lib/kb/compare';
 import { sendBridge, useBridgeSync, type BridgeStatus } from './bridge';
 import { Guard } from './Guard';
@@ -1364,6 +1365,10 @@ function Desktop() {
               />
             ) : n && tg?.file && n.attachments?.some((a) => a.id === tg.file) ? (
               <FileView note={n} file={n.attachments.find((a) => a.id === tg.file)!} onBack={() => stepTab(tab.key, -1)} />
+            ) : n && native.isOther(n.vault?.path) ? (
+              <Guard key={`${tab.key}-${n.id}-${tg!.n}`}>
+                <ReadNote note={n} />
+              </Guard>
             ) : n ? (
               <>
               {isExt(n.id) && (

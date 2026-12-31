@@ -7,7 +7,8 @@
 //
 // Режим хранилища решается один раз, при входе (GithubStore.open), и дальше только читается:
 //   • review — общая папка вычитки (`.вычитка/хранилище.json`): видна папка статей и рядом — «Слои»
-//     (правила слоёв ИИ, раздел «вычитка: слои» ниже), правится только текст, у статей есть снимки
+//     (правила слоёв ИИ, раздел «вычитка: слои» ниже) и «Статьи других» (только читать, раздел
+//     «вычитка: статьи других»), правится только текст, у статей есть снимки
 //     круга правок; создавать, переносить и удалять нельзя;
 //   • base — личная база заметок: всё дерево .md, можно создавать, переносить, удалять, заводить папки.
 //
@@ -71,6 +72,8 @@ export interface Store {
   readonly mode: StoreMode;
   /** Папка страницы с правилами слоёв ИИ (LAYERS) — только в режиме вычитки; нет — слоёв нет. */
   readonly layers?: string;
+  /** Папка страницы со статьями других читателей (OTHERS) — только читать; нет — раздела нет. */
+  readonly others?: string;
   list(): Promise<StoreEntry[]>;
   /** Тексты файлов; нет файла — нет ключа в ответе. */
   read(paths: string[]): Promise<Record<string, StoreFile>>;
@@ -156,17 +159,44 @@ export const layersFit = (articles: string) => {
   return !!a && a !== LAYERS_DIR && !a.startsWith(LAYERS_DIR + '/') && !LAYERS_DIR.startsWith(a + '/');
 };
 
-/** Вычитка со слоями: путь в хранилище ← путь страницы; null — у страницы такого пути нет. */
-export function reviewFull(rel: string, articles: string): string | null {
+// ── вычитка: статьи других ─────────────────────────────────────────────────────────────────────
+//
+// Читатели видят статьи друг друга: мост кладёт их в коллекцию каждого — `чужие/<Имя>/<путь>.md`, уже без
+// замечаний (переписка остаётся у хозяйки статьи). На странице — `Статьи других/<Имя>/<путь>.md`, только
+// читать: запись — отказ, снимков круга нет, а правку мимо страницы мост вернёт как было. Есть только у
+// FirestoreStore; имя папки в корне страницы занято — так же, как «Слои».
+
+/** Папка статей других читателей на странице. */
+export const OTHERS = 'Статьи других';
+/** Она же в хранилище — от корня коллекции. */
+export const OTHERS_DIR = 'чужие';
+/** Отказ: чужую статью не правят. */
+export const OTHERS_READ = 'Это статья другого читателя — её можно только читать';
+
+/** `<Имя>/<путь>.md` — имя обязательно, служебного (на точку) нет. */
+const otherName = (name: string) => /^[^/]+\/.+\.md$/i.test(name) && !name.split('/').some((x) => !x || x.startsWith('.'));
+/** Путь страницы → путь чужой статьи в хранилище; не она — null. */
+export const otherFull = (rel: string): string | null =>
+  rel.startsWith(OTHERS + '/') && otherName(rel.slice(OTHERS.length + 1)) ? `${OTHERS_DIR}/${rel.slice(OTHERS.length + 1)}` : null;
+/** Путь в хранилище → путь чужой статьи на странице; не она — null. */
+export const otherRel = (full: string): string | null =>
+  full.startsWith(OTHERS_DIR + '/') && otherName(full.slice(OTHERS_DIR.length + 1)) ? `${OTHERS}/${full.slice(OTHERS_DIR.length + 1)}` : null;
+/** Путь от папки статей, чьё имя в корне страницы занято «Статьями других». */
+export const takenByOthers = (rel: string) => rel.split('/')[0].replace(/\.md$/i, '').toLowerCase() === OTHERS.toLowerCase();
+
+/** Вычитка со слоями: путь в хранилище ← путь страницы; null — у страницы такого пути нет.
+ *  others — видны ли статьи других читателей. */
+export function reviewFull(rel: string, articles: string, others = false): string | null {
+  if (others && takenByOthers(rel)) return otherFull(rel);
   return layerFull(rel) ?? (takenByLayers(rel) ? null : `${articles}/${rel}`);
 }
 /** Вычитка со слоями: путь страницы ← путь в хранилище; null — страница этот файл не видит. */
-export function reviewRel(full: string, articles: string): string | null {
-  const l = layerRel(full);
+export function reviewRel(full: string, articles: string, others = false): string | null {
+  const l = layerRel(full) ?? (others ? otherRel(full) : null);
   if (l) return l;
   if (!full.startsWith(articles + '/')) return null;
   const rel = full.slice(articles.length + 1);
-  return takenByLayers(rel) ? null : rel;
+  return takenByLayers(rel) || (others && takenByOthers(rel)) ? null : rel;
 }
 
 /** Свободное имя в корзине: «Заметка.md», «Заметка (2).md», … (как у papka.py). taken — занято ли. */

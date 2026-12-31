@@ -2,10 +2,11 @@
 // после `zametki вычитка начать … ответ … готово` (scripts/vychitka.mjs): замечания автора —
 // отдельными абзацами `{>>…<<}` под своим местом, ответы Claude — строками со значком внутри
 // (✓ сделано, ❓ вопрос), снимок «до» — файл на начало круга, «после» — файл на «готово».
-// Рядом — «Слои»: короткий образец правил слоя ИИ (store.ts, «вычитка: слои»).
+// Рядом — «Слои»: короткий образец правил слоя ИИ (store.ts, «вычитка: слои») и «Статьи других» — статья
+// другой читательницы, только читать.
 
 import { MemoryStore } from './memoryStore.ts';
-import { LAYERS } from './store.ts';
+import { LAYERS, OTHERS } from './store.ts';
 
 const ARTICLE_DIR = 'Амина';
 export const DEMO_ARTICLE = `${ARTICLE_DIR}/Можно ли проклинать грешника.md`;
@@ -66,13 +67,19 @@ const LAYER_TEXT =
   '| Короче и проще | Тот факт, что грех совершён, ещё не означает | Если грех совершён, это ещё не значит |\n\n' +
   'Каждую правку без замечания автора ИИ поясняет: «Правка слоя · оживлятор: приём — что изменено».\n';
 
+/** Статья другой читательницы — образец. */
+export const DEMO_OTHERS = `${OTHERS}/Зейнаб/О терпении.md`;
+const OTHERS_TEXT =
+  '## Вопрос\n\nЧто такое терпение?\n\n## Ответ\n\nСказал Всевышний:\n\n> إِنَّ ٱللَّهَ مَعَ ٱلصَّٰبِرِينَ\n\n«Поистине, Аллах — с терпеливыми» (2:153)[^1].\n\n- терпение в поклонении;\n- терпение перед грехом.\n\n[^1]: сура «аль-Бакара».\n';
+
 /** Хранилище в памяти: две папки, одна статья посреди круга вычитки, вторая — без правок; «Слои» — один слой. */
 export function demoStore(): MemoryStore {
   return new MemoryStore('Вычитка (демо)', {
-    files: { [DEMO_ARTICLE]: AFTER, [OTHER]: OTHER_TEXT, [DEMO_LAYER]: LAYER_TEXT },
+    files: { [DEMO_ARTICLE]: AFTER, [OTHER]: OTHER_TEXT, [DEMO_LAYER]: LAYER_TEXT, [DEMO_OTHERS]: OTHERS_TEXT },
     dirs: [ARTICLE_DIR, OTHER_DIR],
     reviews: { [DEMO_ARTICLE]: { lock: false, before: BEFORE, after: AFTER } },
     layers: true,
+    others: true,
   });
 }
 

@@ -6,6 +6,8 @@
 import {
   LAYERS,
   LAYERS_NEW,
+  OTHERS,
+  OTHERS_READ,
   REVIEW_ONLY,
   StoreConflict,
   TRASH,
@@ -15,6 +17,7 @@ import {
   freeName,
   isService,
   layerFull,
+  otherFull,
   type Store,
   type StoreEntry,
   type StoreFile,
@@ -33,6 +36,8 @@ export interface MemorySeed {
   mode?: StoreMode;
   /** В вычитке файлы `Слои/*.md` — правила слоёв ИИ (store.ts, «вычитка: слои»). */
   layers?: boolean;
+  /** В вычитке файлы `Статьи других/<Имя>/*.md` — только читать (store.ts, «вычитка: статьи других»). */
+  others?: boolean;
 }
 
 const under = (p: string, dir: string) => p === dir || p.startsWith(dir + '/');
@@ -41,6 +46,7 @@ export class MemoryStore implements Store {
   readonly title: string;
   readonly mode: StoreMode;
   readonly layers: string | undefined;
+  readonly others: string | undefined;
   private files = new Map<string, { text: string; n: number; mtime: number }>();
   private dirs = new Set<string>();
   private reviews = new Map<string, StoreReview>();
@@ -50,6 +56,7 @@ export class MemoryStore implements Store {
     this.title = title;
     this.mode = seed.mode ?? 'review';
     this.layers = this.mode === 'review' && seed.layers ? LAYERS : undefined;
+    this.others = this.mode === 'review' && seed.others ? OTHERS : undefined;
     const now = Math.floor(Date.now() / 1000);
     for (const [p, text] of Object.entries(seed.files)) this.files.set(p, { text, n: ++this.counter, mtime: now });
     for (const d of seed.dirs ?? []) this.dirs.add(d);
@@ -80,6 +87,7 @@ export class MemoryStore implements Store {
 
   async write(path: string, text: string, base: string | null): Promise<{ version: string; mtime: number }> {
     const cur = this.files.get(path);
+    if (this.isOther(path)) throw new Error(OTHERS_READ);
     if (!cur && this.isLayer(path)) throw new Error(LAYERS_NEW);
     if ((cur ? String(cur.n) : null) !== base) throw new StoreConflict();
     const mtime = Math.floor(Date.now() / 1000);
@@ -98,6 +106,7 @@ export class MemoryStore implements Store {
     if (this.mode !== 'base') throw new Error(REVIEW_ONLY);
   }
   private isLayer = (p: string) => !!this.layers && layerFull(p) !== null;
+  private isOther = (p: string) => !!this.others && otherFull(p) !== null;
   /** Всё под путём — на новое место; версия и время файлов те же. Папка, откуда ушли, остаётся. */
   private relocate(from: string, to: string) {
     for (const [p, f] of [...this.files]) {
@@ -145,7 +154,7 @@ export class MemoryStore implements Store {
   }
 
   async getReview(path: string): Promise<StoreReview | null> {
-    if (this.isLayer(path)) return null; // у слоёв круга нет
+    if (this.isLayer(path) || this.isOther(path)) return null; // у слоёв и чужих статей круга нет
     const r = this.reviews.get(path);
     return r ? { ...r } : null;
   }

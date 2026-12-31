@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWebLink } from '../src/vychitka/webLink.ts';
 import { MemoryStore } from '../src/vychitka/memoryStore.ts';
-import { demoStore, DEMO_ARTICLE, DEMO_LAYER, DEMO_TEXTS } from '../src/vychitka/demo.ts';
+import { demoStore, DEMO_ARTICLE, DEMO_LAYER, DEMO_OTHERS, DEMO_TEXTS } from '../src/vychitka/demo.ts';
 import { parseRemarks } from '../src/lib/kb/remarks.ts';
 import { claudeChanges } from '../src/lib/kb/blocks.ts';
 
@@ -115,6 +115,15 @@ test('демо: статья посреди круга — три учтённы
     assert.ok(s.includes('قَالَ رَسُولُ اللَّهِ ﷺ: «لَعْنُ الْمُؤْمِنِ كَقَتْلِهِ»'));
     assert.ok(s.includes('[^1]: аль-Бухари, № 6105.'));
   }
+});
+
+test('демо: «Статьи других» — образец; только читать', async () => {
+  const st = demoStore();
+  assert.equal(st.others, 'Статьи других');
+  const link = createWebLink(st);
+  assert.ok((await call(link, 'vaultScan')).some((e) => e.kind === 'md' && e.path === DEMO_OTHERS));
+  assert.match((await call(link, 'vaultWrite', JSON.stringify({ path: DEMO_OTHERS, text: 'х' }))).error, /только читать/);
+  assert.equal(mk().others, undefined);
 });
 
 test('демо: «Слои» — образец слоя с таблицей приёмов; правится; новый слой — отказ; круга у слоя нет', async () => {

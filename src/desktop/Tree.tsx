@@ -6,7 +6,8 @@
 // Служебное (src/lib/kb/scope.ts) не видно: папка хозяйства показывается, только если в ней
 // есть видимая заметка.
 // Страница вычитки в браузере: папка слоёв ИИ (native.layers()) — не среди статей, а отдельно под
-// ними, с подсказкой, что это правила для ИИ и правка уйдёт автору.
+// ними, с подсказкой, что это правила для ИИ и правка уйдёт автору. Так же, выше слоёв, — статьи других
+// читателей (native.others()): только читать.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { Note, Relation } from '../types';
@@ -138,11 +139,12 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
       };
     };
     const all = split(notes.filter((n) => !hasParent.has(n.id)).map((n) => n.id));
-    // папка слоёв — отдельно, под статьями
-    const lid = native.layers() ? vid.dir(native.layers()!) : null;
-    const layers = (lid && all.folders.find((f) => f.id === lid)) || null;
-    const roots = layers ? { ...all, folders: all.folders.filter((f) => f !== layers) } : all;
-    return { kids, split, roots, layers };
+    // папки слоёв и чужих статей — отдельно, под своими статьями
+    const apart = (dir: string | null) => (dir && all.folders.find((f) => f.id === vid.dir(dir))) || null;
+    const layers = apart(native.layers());
+    const others = apart(native.others());
+    const roots = layers || others ? { ...all, folders: all.folders.filter((f) => f !== layers && f !== others) } : all;
+    return { kids, split, roots, layers, others };
   }, [notes, relations, visible, isService, sortBy, filesOf]);
   /** Видимые строки сверху вниз — для Shift+щелчка. */
   const rows = useMemo(() => {
@@ -235,6 +237,12 @@ export function FolderTree({ notes, relations, visible, isService, activeId, onO
         </div>
       )}
       <Items parent={null} depth={0} path={[]} ctx={ctx} />
+      {t.others && (
+        <div className="dk-tree-layers">
+          <div className="dk-tree-layers-head muted small">Только читать: их ведут другие.</div>
+          <Items parent={null} depth={0} path={[]} ctx={ctx} only={t.others} />
+        </div>
+      )}
       {t.layers && (
         <div className="dk-tree-layers">
           <div className="dk-tree-layers-head muted small">Правила для ИИ. Поправите — уйдёт автору.</div>
@@ -260,6 +268,8 @@ interface Ctx {
     roots: { folders: Note[]; items: Note[] };
     /** Папка слоёв ИИ (страница вычитки) — рисуется отдельно, под статьями. */
     layers: Note | null;
+    /** Папка статей других читателей — тоже отдельно, только читать. */
+    others: Note | null;
   };
   openSet: Set<string>;
   toggle: (id: string) => void;
@@ -279,7 +289,7 @@ interface Ctx {
   selected?: Map<string, string | null>;
 }
 
-/** Пункты папки (null — корня); only — одна эта папка вместо всего корня (слои). */
+/** Пункты папки (null — корня); only — одна эта папка вместо всего корня (слои, чужие статьи). */
 function Items({ parent, depth, path, ctx, only }: { parent: string | null; depth: number; path: string[]; ctx: Ctx; only?: Note }) {
   const { t, openSet, toggle, over, setOver, drag, dragOver, drop, activeId, onOpen, onCreate, onMenu, iconOf, filesOf, phoneOf, pick, selected } = ctx;
   const { folders, items } = only ? { folders: [only], items: [] } : parent ? t.split(t.kids.get(parent) ?? []) : t.roots;

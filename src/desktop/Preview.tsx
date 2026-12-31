@@ -79,7 +79,10 @@ export function Preview({
   fixes,
   onAcceptFix,
   authorNotes,
+  readOnly,
 }: {
+  /** Только читать (статья другого читателя): ни кружков ✎, ни перестановки абзацев. */
+  readOnly?: boolean;
   /** Вычитка в браузере: у нового замечания выбор «Кому: ИИ / Автору». */
   authorNotes?: boolean;
   /** Правки Claude, которые ещё стоят в тексте (вычитка): подсветить, «как было», «вернуть». */
@@ -179,6 +182,7 @@ export function Preview({
   const worstOf = (list: Remark[]) => (list.some((r) => r.status === 'open') ? 'open' : list.some((r) => r.status === 'ask') ? 'ask' : list.some((r) => r.status === 'done') ? 'done' : 'no');
   /** Кружок ✎: новое замечание к этому месту (выделены слова — к ним). */
   const pen = (key: string, list: Remark[], title: string) => {
+    if (readOnly) return null;
     const open = draft?.key === key;
     return (
       <button
@@ -357,6 +361,7 @@ export function Preview({
                   setDrag(null);
                 }}
               >
+                {!readOnly && (
                 <div className="pv-grip">
                   <button title="Абзац выше (в правке — Alt+↑)" disabled={i === 0} onClick={() => shift(i, i - 1)}>
                     ▴
@@ -378,6 +383,7 @@ export function Preview({
                     ▾
                   </button>
                 </div>
+                )}
                 {b.items ? (
                   // список: у каждого пункта свой кружок и свои замечания
                   <div className={`pv-list ${b.loose ? 'loose' : ''} ${b.lines ? 'lines' : ''}`}>

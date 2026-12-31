@@ -63,6 +63,7 @@ test('войти: вход сохранён (600), признак папки, в
   assert.ok(!r.out.includes(code) && !r.err.includes(code), 'код не печатается');
   assert.equal(body(file), server(fs, REL).text);
   assert.ok(existsSync(join(dir, 'AGENTS.md')));
+  assert.ok(server(fs, 'чужие/Марьям/О намерении.md') && !existsSync(join(dir, 'чужие')), 'статьи других на ноутбук не скачиваются');
   assert.deepEqual(JSON.parse(body(join(dir, '.вычитка', 'firebase.json'))), { uid: AMINA.uid, project: 'notedocal' });
   const login = JSON.parse(body(join(conf, 'вход.json')));
   assert.equal(login.входы[AMINA.uid].rt, AMINA.rt);

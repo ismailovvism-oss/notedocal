@@ -83,6 +83,9 @@ export const DEMO_LAYERS = {
     '| Длинная фраза | разбить на две |\n',
 };
 
+/** Статья другой читательницы в коллекции: страница показывает её в «Статьях других», только читать. */
+export const DEMO_OTHER = 'чужие/Марьям/О намерении.md';
+
 /** Создать в папке демо-общую папку: признак, статья Амины с замечаниями, простая заметка Марьям и два слоя. */
 export function seed(dir) {
   const put = (rel, text) => {
@@ -598,6 +601,7 @@ export function firestoreState({ seed: doSeed = true, tokenTtl = 3600 } = {}) {
         api.put(u.uid, 'vychitka', 'статьи/Можно ли проклинать грешника.md', DEMO_ARTICLE);
         api.put(u.uid, 'vychitka', 'AGENTS.md', '# Вычитка (стенд)\n\nКоманды — node вычитка.mjs без слов.\n');
         for (const [rel, text] of Object.entries(DEMO_LAYERS)) api.put(u.uid, 'vychitka', rel, text);
+        api.put(u.uid, 'vychitka', DEMO_OTHER, DEMO_NOTE); // статья другой читательницы: только читать
       }
       api.put(u.uid, 'zametki', 'О намерении.md', DEMO_NOTE);
       api.put(u.uid, 'zametki', 'Входящие/Первая заметка.md', '# Первая заметка\n\nПроба личной базы.\n');

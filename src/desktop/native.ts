@@ -73,6 +73,8 @@ let webOnly = false;
 let reviewMode = false;
 /** Папка слоёв ИИ на странице вычитки (`Слои`, src/vychitka/store.ts); null — слоёв нет (и всегда в окне). */
 let layersDir: string | null = null;
+/** Папка статей других читателей на странице вычитки — только читать; null — нет (и всегда в окне). */
+let othersDir: string | null = null;
 let webStores: WebStores | null = null;
 
 /** Хранилища, в которые входили в этом браузере (страница в браузере): кнопка слева вверху. */
@@ -125,13 +127,14 @@ const parse = <T,>(s: string): T | null => {
 };
 
 /** Окно подключилось (./bridge.ts). `opts.web` — веб-замена окна (src/vychitka/webLink.ts),
- *  `opts.reviewOnly` — её режим «только вычитка», `opts.layers` — папка слоёв в нём, `opts.stores` —
- *  переключатель хранилищ. */
-export function attachNative(l: QtLink, opts?: { web?: boolean; reviewOnly?: boolean; layers?: string; stores?: WebStores }) {
+ *  `opts.reviewOnly` — её режим «только вычитка», `opts.layers` — папка слоёв в нём, `opts.others` —
+ *  папка статей других читателей, `opts.stores` — переключатель хранилищ. */
+export function attachNative(l: QtLink, opts?: { web?: boolean; reviewOnly?: boolean; layers?: string; others?: string; stores?: WebStores }) {
   link = l;
   webOnly = !!opts?.web;
   reviewMode = webOnly && !!opts?.reviewOnly;
   layersDir = reviewMode && opts?.layers ? opts.layers : null;
+  othersDir = reviewMode && opts?.others ? opts.others : null;
   webStores = webOnly ? (opts?.stores ?? null) : null;
   l.voiceEvent.connect((s) => {
     const e = parse<VoiceEvent>(s);
@@ -388,6 +391,10 @@ export const native = {
   layers: () => layersDir,
   /** Заметка хранилища (путь в нём) — правило слоя, а не статья: без «Сдать автору». */
   isLayer: (vaultPath: string | undefined) => !!layersDir && !!vaultPath && vaultPath.startsWith(layersDir + '/'),
+  /** Папка статей других читателей на странице вычитки (только читать); null — нет. */
+  others: () => othersDir,
+  /** Заметка хранилища (путь в нём) — статья другого читателя: ни правки, ни замечаний. */
+  isOther: (vaultPath: string | undefined) => !!othersDir && !!vaultPath && vaultPath.startsWith(othersDir + '/'),
   /** Переключатель хранилищ страницы в браузере; null — в окне и в примере. */
   webStores: () => webStores,
   voice: (cmd: { op: 'start'; id: string; lang: string; mic: string } | { op: 'mic'; mic: string } | { op: 'pause' | 'resume' | 'stop' }) =>

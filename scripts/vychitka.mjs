@@ -100,7 +100,7 @@ const FB_QUESTIONS = 'вопросы-автору';
 /** Эти файлы ведёт только мост автора: берутся с сервера как есть и не отправляются. */
 const FB_READONLY = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'вычитка.mjs', 'проверить.mjs', '.вычитка/читатель.json']);
 /** Только на этом компьютере: не скачиваются и не отправляются. */
-const fbLocalOnly = (rel) => rel === '.вычитка/firebase.json' || rel === '.вычитка/сверка.json' || rel === FB_OTHER || rel.startsWith(FB_OTHER + '/');
+const fbLocalOnly = (rel) => rel === '.вычитка/firebase.json' || rel === '.вычитка/сверка.json' || rel === FB_OTHER || rel.startsWith(FB_OTHER + '/') || rel.startsWith('чужие/');
 const confDir = () => process.env.VYCHITKA_CONFIG || join(homedir(), '.config', 'vychitka');
 const fsApi = () => process.env.VYCHITKA_FIRESTORE || FIRESTORE_API;
 const stApi = () => process.env.VYCHITKA_SECURETOKEN || process.env.VYCHITKA_FIRESTORE || SECURETOKEN_API;
